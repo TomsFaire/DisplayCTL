@@ -35,6 +35,28 @@ class TagTests(unittest.TestCase):
         for bad in ("dispctl_vfoo", "v0.3", "", "displayctl_v0.3.0"):
             self.assertEqual(self.run_tag(bad).returncode, 1, bad)
 
+    def test_require_prefix_rejects_other_projects_tags(self):
+        # in it-eng-python, bare vX.Y.Z tags belong to other projects (libs)
+        r = subprocess.run(
+            [
+                "bash",
+                str(self.SCRIPT),
+                "--require-prefix",
+                "dispctl_",
+                "dispctl_v0.3.0",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "0.3.0"))
+        for bad in ("v0.12.0", "watchdog_v1.2.3", "dispctl_vfoo"):
+            r = subprocess.run(
+                ["bash", str(self.SCRIPT), "--require-prefix", "dispctl_", bad],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r.returncode, 1, bad)
+
 
 if __name__ == "__main__":
     unittest.main()
