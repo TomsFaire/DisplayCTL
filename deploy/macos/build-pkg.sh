@@ -10,9 +10,9 @@ case "$ARCH" in arm64) PBS=aarch64;; x86_64) PBS=x86_64;; *) echo "--arch arm64|
 [ -n "$OUT" ] || { echo "--out DIR required"; exit 2; }
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 . "$HERE/bundled-python.env"
-PYPROJECT_VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$REPO/pyproject.toml")
-VERSION=${VERSION:-$PYPROJECT_VERSION}
-[ "$VERSION" = "$PYPROJECT_VERSION" ] || { echo "version $VERSION != pyproject $PYPROJECT_VERSION"; exit 1; }
+# The release tag is the version (release.yml passes it via version-from-tag.sh); default is the dev placeholder.
+VERSION=${VERSION:-$(sed -n 's/^VERSION *= *"\(.*\)"/\1/p' "$REPO/dps/_version.py")}
+[ -n "$VERSION" ] || { echo "no version"; exit 2; }
 
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 TARBALL="cpython-${PY_VERSION}+${PBS_TAG}-${PBS}-apple-darwin-install_only_stripped.tar.gz"
@@ -24,6 +24,7 @@ R="$W/root/opt/dps"; mkdir -p "$R/bin" "$R/lib" "$R/share"
 tar -xzf "$W/py.tgz" -C "$R"                                   # -> $R/python
 HOSTPY=${HOSTPY:-python3}
 mkdir -p "$W/src"; cp "$REPO/pyproject.toml" "$W/src/"; cp -R "$REPO/dps" "$W/src/dps"; find "$W/src" -name __pycache__ -prune -exec rm -rf {} +
+printf 'VERSION = "%s"\n' "$VERSION" > "$W/src/dps/_version.py"   # stamp the build copy only, never the repo
 "$HOSTPY" -m pip wheel --quiet --no-deps -w "$W/wheel" "$W/src"   # clean copy: never writes into the repo (build/ may be root-owned)
 "$HOSTPY" -m pip install --quiet --no-deps --no-compile --target "$R/lib" "$W"/wheel/dps-*.whl
 rm -rf "$R/lib/bin"
@@ -38,6 +39,7 @@ cp "$HERE"/{Caddyfile.tmpl,com.faire.dps-caddy.plist,install-https.sh,uninstall.
 chmod 755 "$R"/share/*.sh
 
 # Smoke test the payload as it will run (point the launcher's fixed /opt/dps paths at the build tree).
+cd "$W"   # outside the repo: `python -m dps` puts the cwd first on sys.path, so ./dps would shadow the payload
 PYBIN="$R/python/bin/python3"; RUN=("$PYBIN")
 [ "$ARCH" = "$(uname -m)" ] || RUN=(arch -x86_64 "$PYBIN")
 if "${RUN[@]}" -c pass 2>/dev/null; then
@@ -45,6 +47,8 @@ if "${RUN[@]}" -c pass 2>/dev/null; then
   PYTHONPATH="$R/lib" "${RUN[@]}" -s -m dps check-config >/dev/null
   GOT=$(PYTHONPATH="$R/lib" "${RUN[@]}" -s -c 'import sys;print("%d.%d.%d"%sys.version_info[:3])')
   [ "$GOT" = "$PY_VERSION" ] || { echo "bundled python is $GOT, expected $PY_VERSION"; exit 1; }
+  GOTV=$(env -u DPS_VERSION PYTHONPATH="$R/lib" "${RUN[@]}" -s -m dps --version)
+  [ "$GOTV" = "$VERSION" ] || { echo "dps --version is $GOTV, expected $VERSION"; exit 1; }
   echo "smoke test OK ($ARCH, python $GOT)"
 elif [ "$ARCH" = "x86_64" ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
   echo "smoke test SKIPPED: no Rosetta on this runner for x86_64"

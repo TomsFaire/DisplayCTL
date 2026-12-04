@@ -5,7 +5,7 @@ name: release
 #  - manual run         -> pick an existing tag to (re)build and attach
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "dispctl_v*"]
   workflow_dispatch:
     inputs:
       tag:
@@ -32,16 +32,16 @@ jobs:
       - uses: actions/setup-python@v7
         with: { python-version: "3.13" }
 
-      - name: Tag must match pyproject version
+      - name: Version from tag
         run: |
-          VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' pyproject.toml)
-          [ "$TAG" = "v$VERSION" ] || { echo "::error::tag $TAG != pyproject version $VERSION"; exit 1; }
+          VERSION=$(deploy/macos/version-from-tag.sh "$TAG") || { echo "::error::$TAG is not a release tag (vX.Y.Z or dispctl_vX.Y.Z)"; exit 1; }
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Tests
         run: |
           pip install -e ".[dev]"
           pytest -q
+          python -m unittest discover -s tests
 
       - name: Build DMGs
         run: |

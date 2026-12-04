@@ -74,8 +74,8 @@ It bundles Python (pinned in `deploy/macos/bundled-python.env`, checksum-verifie
 After a first install run `sudo DPS_CONFIG=/usr/local/etc/dps/config.json dps set-pin`; optional HTTPS: `sudo /opt/dps/share/install-https.sh`.
 Builds are **unsigned/not notarized**: use right-click > Open, or allow it via MDM. Uninstall: `sudo /opt/dps/share/uninstall.sh [--purge]`.
 
-Releasing: bump `version` in `pyproject.toml`, merge, then `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` checks the tag
-matches the version, runs tests, builds both DMGs (`deploy/macos/build-pkg.sh`, also runnable locally), and attaches them plus `SHA256SUMS` to the release.
+Releasing: merge, then `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag is the version (there is no version to bump in the code).
+`.github/workflows/release.yml` reads the version from the tag, runs tests, builds both DMGs (`deploy/macos/build-pkg.sh`, also runnable locally), and attaches them plus `SHA256SUMS` to the release.
 To rebuild for an existing tag: Actions > release > Run workflow.
 
 ## HTTPS on :443 (Caddy, self-signed internal CA)
