@@ -14,3 +14,14 @@ build/
 .env.*.local
 .claude/plans/
 HANDOFF.md
+
+# it-eng-python monorepo compatibility: its root .gitignore ignores [Ss]cripts and only .env
+.env.*
+!.env.example
+!deploy/macos/pkg/scripts/
+!deploy/macos/pkg/scripts/**
+dist/
+.superpowers/
+# re-apply junk ignores after the negations above
+Icon?
+.DS_Store
