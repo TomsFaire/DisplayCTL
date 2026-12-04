@@ -1,0 +1,32 @@
+# Based on it-eng-python projects/itc/.dockerignore. CI builds from a clean checkout,
+# but a local `docker build` would otherwise send whatever is in the working directory.
+# Runtime config and secrets come from the Nomad job, never a file in the image.
+.env
+.env.*
+
+# macOS-built, wrong for the Alpine image.
+.venv/
+__pycache__/
+*.py[cod]
+
+credentials/
+*.pem
+*.key
+
+.claude/
+docker-compose.yml
+.pytest_cache/
+logs/
+*.log
+.DS_Store
+
+# DisplayCTL: the image needs only dps/
+tests/
+deploy/
+docs/
+assets/
+.github/
+dist/
+config.json
+.superpowers/
+Icon?
