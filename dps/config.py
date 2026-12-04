@@ -1,4 +1,5 @@
 """Config load/save. Plain JSON, zero third-party deps (safe to run before login)."""
+
 import hashlib
 import hmac
 import json
@@ -18,6 +19,7 @@ _lock = threading.RLock()
 def system_timezone():
     """IANA name of the host's timezone (TZ env, /etc/localtime link, /etc/timezone); 'UTC' if undetectable."""
     from zoneinfo import ZoneInfo
+
     cands = [os.environ.get("TZ", "").lstrip(":")]
     try:
         link = os.path.realpath("/etc/localtime")
@@ -44,10 +46,15 @@ def default_config():
         "site": {"name": "Office", "timezone": system_timezone()},
         "web": {"bind": "0.0.0.0", "port": 8000, "allowed_cidrs": []},
         "automation": {"enabled": True},
-        "network": {"source_ip": ""},   # local address used to reach displays ("" = OS default)
+        "network": {
+            "source_ip": ""
+        },  # local address used to reach displays ("" = OS default)
         "pin_hash": None,
         "session_secret": secrets.token_hex(32),
-        "schedule": {d: {"enabled": d not in ("sat", "sun"), "on": "06:00", "off": "20:00"} for d in DAYS},
+        "schedule": {
+            d: {"enabled": d not in ("sat", "sun"), "on": "06:00", "off": "20:00"}
+            for d in DAYS
+        },
         "displays": [],
     }
 
@@ -66,11 +73,14 @@ def config_path(explicit=None):
 def port_in_use(port):
     """True if something already listens on this port (any interface, incl. loopback-only listeners)."""
     import socket
+
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as c:
         c.settimeout(0.5)
         if c.connect_ex(("127.0.0.1", port)) == 0:
             return True
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as b:   # no SO_REUSEADDR: conflicts must show up
+    with socket.socket(
+        socket.AF_INET, socket.SOCK_STREAM
+    ) as b:  # no SO_REUSEADDR: conflicts must show up
         try:
             b.bind(("0.0.0.0", port))
         except OSError:
@@ -81,6 +91,7 @@ def port_in_use(port):
 def is_dps(port):
     """True if the listener on 127.0.0.1:port is a dps web UI (so it is us, not another app)."""
     import urllib.request
+
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1) as r:
             return "last_tick" in json.loads(r.read().decode())
@@ -99,7 +110,9 @@ def find_free_port(start=8000, own=None, limit=200):
 
 
 def valid_time(s):
-    return isinstance(s, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", s) is not None
+    return (
+        isinstance(s, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", s) is not None
+    )
 
 
 def validate(cfg):
@@ -113,6 +126,7 @@ def validate(cfg):
     src = cfg["network"].get("source_ip", "")
     if src:
         import ipaddress
+
         try:
             ipaddress.ip_address(src)
         except ValueError:

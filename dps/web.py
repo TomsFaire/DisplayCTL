@@ -1,4 +1,5 @@
 """Stdlib HTTP server: JSON API + single-page UI. PIN login, signed cookie sessions."""
+
 import hashlib
 import hmac
 import ipaddress
@@ -72,7 +73,9 @@ def make_handler(svc):
         def _client_ip(self):
             xff = self.headers.get("X-Forwarded-For", "")
             if self._via_proxy() and xff:
-                last = xff.split(",")[-1].strip()  # the proxy appends the address it saw
+                last = xff.split(",")[
+                    -1
+                ].strip()  # the proxy appends the address it saw
                 try:
                     return str(ipaddress.ip_address(last))
                 except ValueError:
@@ -98,7 +101,14 @@ def make_handler(svc):
                 if method == "GET" and path == "/":
                     return self._send(200, page, "text/html; charset=utf-8")
                 if method == "GET" and path == "/healthz":
-                    return self._send(200, {"ok": True, "last_tick": svc.last_tick, "automation": svc.cfg["automation"]["enabled"]})
+                    return self._send(
+                        200,
+                        {
+                            "ok": True,
+                            "last_tick": svc.last_tick,
+                            "automation": svc.cfg["automation"]["enabled"],
+                        },
+                    )
                 if method == "POST" and path == "/api/login":
                     return self._login()
                 if not self._authed():
@@ -126,62 +136,109 @@ def make_handler(svc):
             pin = str(self._json().get("pin", ""))
             if cfgmod.check_pin(pin, svc.cfg["pin_hash"]):
                 _fails.pop(ip, None)
-                https = self._via_proxy() and self.headers.get("X-Forwarded-Proto", "").lower() == "https"
-                cookie = (f"dps={make_token(svc.cfg['session_secret'])}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_S}"
-                          + ("; Secure" if https else ""))
+                https = (
+                    self._via_proxy()
+                    and self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+                )
+                cookie = (
+                    f"dps={make_token(svc.cfg['session_secret'])}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_S}"
+                    + ("; Secure" if https else "")
+                )
                 return self._send(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
             _fails[ip] = (n + 1, t0 if n else time.time())
             time.sleep(0.5)
-            return self._send(401, {"error": "wrong PIN" if svc.cfg["pin_hash"] else "no PIN set: run `dps set-pin` on the host"})
+            return self._send(
+                401,
+                {
+                    "error": (
+                        "wrong PIN"
+                        if svc.cfg["pin_hash"]
+                        else "no PIN set: run `dps set-pin` on the host"
+                    )
+                },
+            )
 
         def _api(self, method, path):
             if method == "GET" and path == "/api/state":
                 return self._send(200, svc.snapshot())
             if method == "POST" and path == "/api/logout":
-                return self._send(200, {"ok": True}, headers=[("Set-Cookie", "dps=; Path=/; Max-Age=0")])
+                return self._send(
+                    200,
+                    {"ok": True},
+                    headers=[("Set-Cookie", "dps=; Path=/; Max-Age=0")],
+                )
             if method == "POST" and path == "/api/automation":
                 en = bool(self._json()["enabled"])
                 svc.mutate(lambda c: c["automation"].__setitem__("enabled", en))
-                svc.event("user", "ALL", "AUTOMATION " + ("ENABLED" if en else "PAUSED"), "OK")
+                svc.event(
+                    "user", "ALL", "AUTOMATION " + ("ENABLED" if en else "PAUSED"), "OK"
+                )
                 return self._send(200, {"ok": True})
             if method == "POST" and path == "/api/schedule":
                 body = self._json()
+
                 def f(cfg):
                     for d in cfgmod.DAYS:
                         if d in body:
                             s = body[d]
-                            cfg["schedule"][d] = {"enabled": bool(s["enabled"]), "on": s["on"], "off": s["off"]}
+                            cfg["schedule"][d] = {
+                                "enabled": bool(s["enabled"]),
+                                "on": s["on"],
+                                "off": s["off"],
+                            }
+
                 svc.mutate(f)
                 return self._send(200, {"ok": True})
             if method == "POST" and path == "/api/displays":
                 body = self._json()
+
                 def f(cfg):
                     cfg["displays"].append(cfgmod.make_display(cfg, body))
+
                 svc.mutate(f)
                 return self._send(200, {"ok": True})
-            m = re.fullmatch(r"/api/displays/([^/]+)/(delete|update|on|off|status|test)", path)
+            m = re.fullmatch(
+                r"/api/displays/([^/]+)/(delete|update|on|off|status|test)", path
+            )
             if method == "POST" and m:
                 did, act = m.groups()
                 d = svc.display(did)
                 if not d:
                     return self._send(404, {"error": "no such display"})
                 if act == "delete":
-                    svc.mutate(lambda c: c.__setitem__("displays", [x for x in c["displays"] if x["id"] != did]))
+                    svc.mutate(
+                        lambda c: c.__setitem__(
+                            "displays", [x for x in c["displays"] if x["id"] != did]
+                        )
+                    )
                     svc.state.pop(did, None)
                     return self._send(200, {"ok": True})
                 if act == "update":
                     body = self._json()
+
                     def f(cfg):
                         new = cfgmod.make_display(cfg, {**body, "id": did})
-                        cfg["displays"] = [new if x["id"] == did else x for x in cfg["displays"]]
+                        cfg["displays"] = [
+                            new if x["id"] == did else x for x in cfg["displays"]
+                        ]
+
                     svc.mutate(f)
                     return self._send(200, {"ok": True})
                 if act in ("on", "off"):
                     r = svc.manual(did, act == "on")
                     return self._send(200, {"ok": r.ok, "error": r.error})
                 r = svc.poll(d) if act == "status" else drivers.get_power(d)
-                return self._send(200, {"ok": r.ok, "power": r.power, "error": r.error,
-                                        "tx": r.tx.hex(" "), "rx": r.rx.hex(" "), "ms": r.latency_ms})
+                return self._send(
+                    200,
+                    {
+                        "ok": r.ok,
+                        "power": r.power,
+                        "error": r.error,
+                        "tx": r.tx.hex(" "),
+                        "rx": r.rx.hex(" "),
+                        "ms": r.latency_ms,
+                    },
+                )
             return self._send(404, {"error": "not found"})
 
     return H

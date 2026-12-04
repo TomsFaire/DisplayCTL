@@ -1,5 +1,6 @@
 """Scheduler + runtime state. Reconciling: intended state is computed from the schedule;
 commands are sent only on transitions and once at startup."""
+
 import collections
 import logging
 import threading
@@ -69,8 +70,16 @@ class Service:
         return datetime.now(ZoneInfo(self.cfg["site"]["timezone"]))
 
     def event(self, actor, disp, action, result, error=""):
-        self.events.appendleft({"t": self.now().strftime("%Y-%m-%d %H:%M:%S"), "actor": actor,
-                                "display": disp, "action": action, "result": result, "error": error})
+        self.events.appendleft(
+            {
+                "t": self.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "actor": actor,
+                "display": disp,
+                "action": action,
+                "result": result,
+                "error": error,
+            }
+        )
         log.info("%s | %s | %s -> %s %s", actor, disp, action, result, error)
 
     def maybe_reload(self):
@@ -103,15 +112,28 @@ class Service:
                 return d
 
     def _st(self, did):
-        return self.state.setdefault(did, {"power": "UNKNOWN", "status": "UNKNOWN", "last_action": "",
-                                           "last_time": "", "error": "", "reachable": None})
+        return self.state.setdefault(
+            did,
+            {
+                "power": "UNKNOWN",
+                "status": "UNKNOWN",
+                "last_action": "",
+                "last_time": "",
+                "error": "",
+                "reachable": None,
+            },
+        )
 
     def apply(self, d, on, actor):
         st = self._st(d["id"])
         act = "ON" if on else "OFF"
         r = drivers.set_power(d, on, timeout=5)
-        st.update(last_action=act, last_time=self.now().strftime("%H:%M:%S"), error=r.error,
-                  reachable=r.ok)
+        st.update(
+            last_action=act,
+            last_time=self.now().strftime("%H:%M:%S"),
+            error=r.error,
+            reachable=r.ok,
+        )
         if r.ok:
             st["power"] = r.power
             st["status"] = "OK" if r.verified else "UNVERIFIED"
@@ -156,7 +178,10 @@ class Service:
                 self.last_intended[did] = want
                 self.attempts[did] = 0
                 todo.append(d)
-            elif self.state.get(did, {}).get("status") == "FAILED" and self.attempts[did] < 3:
+            elif (
+                self.state.get(did, {}).get("status") == "FAILED"
+                and self.attempts[did] < 3
+            ):
                 todo.append(d)
         for d in todo:
             self.attempts[d["id"]] += 1
@@ -179,8 +204,21 @@ class Service:
         now = self.now()
         nc = next_change(self.cfg, now)
         want = "ON" if intended(self.cfg, now) else "OFF"
-        rows = [{**d, **self._st(d["id"]), "intended": want if d.get("enabled", True) else "—"}
-                for d in self.cfg["displays"]]
-        return {"site": self.cfg["site"], "automation": self.cfg["automation"]["enabled"], "now": now.strftime("%a %H:%M"), "schedule": self.cfg["schedule"],
-                "next_change": nc and {"at": nc[0].strftime("%a %H:%M"), "state": nc[1]},
-                "displays": rows, "events": list(self.events)[:50], "last_tick": self.last_tick}
+        rows = [
+            {
+                **d,
+                **self._st(d["id"]),
+                "intended": want if d.get("enabled", True) else "—",
+            }
+            for d in self.cfg["displays"]
+        ]
+        return {
+            "site": self.cfg["site"],
+            "automation": self.cfg["automation"]["enabled"],
+            "now": now.strftime("%a %H:%M"),
+            "schedule": self.cfg["schedule"],
+            "next_change": nc and {"at": nc[0].strftime("%a %H:%M"), "state": nc[1]},
+            "displays": rows,
+            "events": list(self.events)[:50],
+            "last_tick": self.last_tick,
+        }

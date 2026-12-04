@@ -1,4 +1,5 @@
 """dps command line. Config-editing commands work on the file directly; the daemon hot-reloads."""
+
 import argparse
 import getpass
 import logging
@@ -41,14 +42,24 @@ def cmd_run(a):
     handlers = [logging.StreamHandler()]
     try:
         logdir.mkdir(parents=True, exist_ok=True)
-        handlers.append(logging.handlers.RotatingFileHandler(logdir / "dps.log", maxBytes=2_000_000, backupCount=3))
+        handlers.append(
+            logging.handlers.RotatingFileHandler(
+                logdir / "dps.log", maxBytes=2_000_000, backupCount=3
+            )
+        )
     except OSError:
         pass
-    logging.basicConfig(level=logging.INFO, handlers=handlers, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO,
+        handlers=handlers,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
     svc = Service(path)
     if not svc.cfg["pin_hash"]:
         logging.warning("No PIN set - nobody can log in. Run: sudo dps set-pin")
-    port = a.port or (int(os.environ["DPS_PORT"]) if os.environ.get("DPS_PORT") else None)
+    port = a.port or (
+        int(os.environ["DPS_PORT"]) if os.environ.get("DPS_PORT") else None
+    )
     srv = serve(svc, a.bind, port)
     threading.Thread(target=svc.run_forever, daemon=True).start()
     try:
@@ -59,8 +70,10 @@ def cmd_run(a):
 
 def cmd_check(a):
     p, cfg = _load(a)
-    print(f"OK: {p}  ({len(cfg['displays'])} displays, port {cfg['web']['port']}, "
-          f"PIN {'set' if cfg['pin_hash'] else 'NOT SET'})")
+    print(
+        f"OK: {p}  ({len(cfg['displays'])} displays, port {cfg['web']['port']}, "
+        f"PIN {'set' if cfg['pin_hash'] else 'NOT SET'})"
+    )
 
 
 def cmd_set_pin(a):
@@ -84,7 +97,9 @@ def cmd_set_port(a):
         if port == a.start or port == cur:
             print(f"Using web port {port}.")
         else:
-            print(f"Port {a.start} is in use by another program; using free port {port}.")
+            print(
+                f"Port {a.start} is in use by another program; using free port {port}."
+            )
         a.port = port
     else:
         try:
@@ -96,13 +111,17 @@ def cmd_set_port(a):
         cfg["web"]["bind"] = a.bind
     cfgmod.validate(cfg)
     cfgmod.save(p, cfg)
-    print(f"Web port set to {a.port}. Restart the service to apply (macOS: sudo launchctl kickstart -k system/com.faire.dps; Linux: sudo systemctl restart dps).")
+    print(
+        f"Web port set to {a.port}. Restart the service to apply (macOS: sudo launchctl kickstart -k system/com.faire.dps; Linux: sudo systemctl restart dps)."
+    )
 
 
 def cmd_timezone(a):
     p, cfg = _load(a)
     if a.zone is None:
-        print(f"timezone: {cfg['site']['timezone']}  (system: {cfgmod.system_timezone()})")
+        print(
+            f"timezone: {cfg['site']['timezone']}  (system: {cfgmod.system_timezone()})"
+        )
         return
     cfg["site"]["timezone"] = cfgmod.system_timezone() if a.zone == "auto" else a.zone
     try:
@@ -110,7 +129,9 @@ def cmd_timezone(a):
     except ValueError as e:
         sys.exit(str(e))
     cfgmod.save(p, cfg)
-    print(f"Timezone set to {cfg['site']['timezone']} (applies on the next config reload, no restart needed).")
+    print(
+        f"Timezone set to {cfg['site']['timezone']} (applies on the next config reload, no restart needed)."
+    )
 
 
 def cmd_source_ip(a):
@@ -135,7 +156,13 @@ def cmd_list(a):
 
 def cmd_add(a):
     p, cfg = _load(a)
-    data = {"name": a.name, "ip": a.ip, "driver": a.driver, "port": a.port, "mac": a.mac}
+    data = {
+        "name": a.name,
+        "ip": a.ip,
+        "driver": a.driver,
+        "port": a.port,
+        "mac": a.mac,
+    }
     if a.display_id is not None:
         data["display_id"] = a.display_id
     d = cfgmod.make_display(cfg, data)
@@ -157,7 +184,9 @@ def cmd_status(a):
     _, cfg = _load(a)
     for d in _targets(cfg, a.display):
         r = drivers.get_power(d)
-        print(f"{d['name']:24} {d['ip']:16} {r.power if r.ok else 'UNREACHABLE: ' + r.error}")
+        print(
+            f"{d['name']:24} {d['ip']:16} {r.power if r.ok else 'UNREACHABLE: ' + r.error}"
+        )
 
 
 def cmd_power(a):
@@ -165,7 +194,11 @@ def cmd_power(a):
     rc = 0
     for d in _targets(cfg, a.display):
         r = drivers.set_power(d, a.state == "on")
-        flag = "verified" if r.verified else ("sent, unverified" if r.ok else "FAILED: " + r.error)
+        flag = (
+            "verified"
+            if r.verified
+            else ("sent, unverified" if r.ok else "FAILED: " + r.error)
+        )
         print(f"{d['name']:24} {a.state.upper():4} {flag}")
         rc |= not r.ok
     return rc
@@ -174,14 +207,27 @@ def cmd_power(a):
 def cmd_schedule(a):
     p, cfg = _load(a)
     if a.set:
-        days = cfgmod.DAYS if a.days == "all" else (cfgmod.DAYS[:5] if a.days == "weekdays" else
-               cfgmod.DAYS[5:] if a.days == "weekend" else a.days.split(","))
+        days = (
+            cfgmod.DAYS
+            if a.days == "all"
+            else (
+                cfgmod.DAYS[:5]
+                if a.days == "weekdays"
+                else cfgmod.DAYS[5:] if a.days == "weekend" else a.days.split(",")
+            )
+        )
         for d in days:
             if d not in cfgmod.DAYS:
                 sys.exit(f"bad day {d!r}")
-            cfg["schedule"][d] = ({"enabled": False, "on": cfg["schedule"][d]["on"], "off": cfg["schedule"][d]["off"]}
-                                  if a.set == "off-all" else
-                                  {"enabled": True, "on": a.on, "off": a.off})
+            cfg["schedule"][d] = (
+                {
+                    "enabled": False,
+                    "on": cfg["schedule"][d]["on"],
+                    "off": cfg["schedule"][d]["off"],
+                }
+                if a.set == "off-all"
+                else {"enabled": True, "on": a.on, "off": a.off}
+            )
         try:
             cfgmod.validate(cfg)
         except ValueError as e:
@@ -201,36 +247,98 @@ def cmd_automation(a):
 
 
 def cmd_probe(a):
-    d = {"driver": a.driver, "ip": a.host, "port": a.port or cfgmod.DEFAULT_PORTS[a.driver],
-         "display_id": a.id, "mac": ""}
+    d = {
+        "driver": a.driver,
+        "ip": a.host,
+        "port": a.port or cfgmod.DEFAULT_PORTS[a.driver],
+        "display_id": a.id,
+        "mac": "",
+    }
     r = drivers.get_power(d)
-    print(f"ok={r.ok} power={r.power} {r.latency_ms}ms err={r.error}\nTX {r.tx.hex(' ')}\nRX {r.rx.hex(' ')}")
+    print(
+        f"ok={r.ok} power={r.power} {r.latency_ms}ms err={r.error}\nTX {r.tx.hex(' ')}\nRX {r.rx.hex(' ')}"
+    )
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="dps", description="Display power scheduler")
-    ap.add_argument("--config", help="config file (default: $DPS_CONFIG, /usr/local/etc/dps/config.json, ./config.json)")
+    ap.add_argument(
+        "--config",
+        help="config file (default: $DPS_CONFIG, /usr/local/etc/dps/config.json, ./config.json)",
+    )
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("run", help="run scheduler + web UI"); s.add_argument("--port", type=int); s.add_argument("--bind"); s.set_defaults(f=cmd_run)
+    s = sub.add_parser("run", help="run scheduler + web UI")
+    s.add_argument("--port", type=int)
+    s.add_argument("--bind")
+    s.set_defaults(f=cmd_run)
     sub.add_parser("check-config", help="validate config").set_defaults(f=cmd_check)
-    s = sub.add_parser("set-pin", help="set the web UI PIN"); s.add_argument("pin", nargs="?"); s.set_defaults(f=cmd_set_pin)
-    s = sub.add_parser("set-port", help="set web UI port ('auto' = first free port from --start, default 8000)"); s.add_argument("port", help="number or 'auto'"); s.add_argument("--start", type=int, default=8000); s.add_argument("--bind"); s.set_defaults(f=cmd_set_port)
-    s = sub.add_parser("set-timezone", help="show/set the schedule timezone ('auto' = follow this machine)"); s.add_argument("zone", nargs="?", help="IANA name e.g. America/Los_Angeles, or 'auto'"); s.set_defaults(f=cmd_timezone)
-    s = sub.add_parser("source-ip", help="show/set local IP used to reach displays (or 'auto')"); s.add_argument("ip", nargs="?"); s.set_defaults(f=cmd_source_ip)
+    s = sub.add_parser("set-pin", help="set the web UI PIN")
+    s.add_argument("pin", nargs="?")
+    s.set_defaults(f=cmd_set_pin)
+    s = sub.add_parser(
+        "set-port",
+        help="set web UI port ('auto' = first free port from --start, default 8000)",
+    )
+    s.add_argument("port", help="number or 'auto'")
+    s.add_argument("--start", type=int, default=8000)
+    s.add_argument("--bind")
+    s.set_defaults(f=cmd_set_port)
+    s = sub.add_parser(
+        "set-timezone",
+        help="show/set the schedule timezone ('auto' = follow this machine)",
+    )
+    s.add_argument(
+        "zone", nargs="?", help="IANA name e.g. America/Los_Angeles, or 'auto'"
+    )
+    s.set_defaults(f=cmd_timezone)
+    s = sub.add_parser(
+        "source-ip", help="show/set local IP used to reach displays (or 'auto')"
+    )
+    s.add_argument("ip", nargs="?")
+    s.set_defaults(f=cmd_source_ip)
     sub.add_parser("list", help="list displays").set_defaults(f=cmd_list)
-    s = sub.add_parser("add", help="add a display"); s.add_argument("name"); s.add_argument("ip")
-    s.add_argument("--driver", choices=cfgmod.DRIVERS, default="samsung_mdc"); s.add_argument("--port", type=int)
-    s.add_argument("--display-id", type=int); s.add_argument("--mac", default=""); s.set_defaults(f=cmd_add)
-    s = sub.add_parser("remove", help="remove a display"); s.add_argument("display"); s.set_defaults(f=cmd_remove)
-    s = sub.add_parser("status", help="query power state"); s.add_argument("display", nargs="?", default="all"); s.set_defaults(f=cmd_status)
-    s = sub.add_parser("power", help="power on|off"); s.add_argument("state", choices=["on", "off"]); s.add_argument("display", help="id, room name, IP, or 'all'"); s.set_defaults(f=cmd_power)
+    s = sub.add_parser("add", help="add a display")
+    s.add_argument("name")
+    s.add_argument("ip")
+    s.add_argument("--driver", choices=cfgmod.DRIVERS, default="samsung_mdc")
+    s.add_argument("--port", type=int)
+    s.add_argument("--display-id", type=int)
+    s.add_argument("--mac", default="")
+    s.set_defaults(f=cmd_add)
+    s = sub.add_parser("remove", help="remove a display")
+    s.add_argument("display")
+    s.set_defaults(f=cmd_remove)
+    s = sub.add_parser("status", help="query power state")
+    s.add_argument("display", nargs="?", default="all")
+    s.set_defaults(f=cmd_status)
+    s = sub.add_parser("power", help="power on|off")
+    s.add_argument("state", choices=["on", "off"])
+    s.add_argument("display", help="id, room name, IP, or 'all'")
+    s.set_defaults(f=cmd_power)
     s = sub.add_parser("schedule", help="show/set weekly schedule")
-    s.add_argument("--days", default="weekdays", help="all|weekdays|weekend|mon,tue,..."); s.add_argument("--on", default="06:00"); s.add_argument("--off", default="20:00")
-    s.add_argument("--set", nargs="?", const="hours", choices=["hours", "off-all"], help="apply hours (or disable) for --days"); s.set_defaults(f=cmd_schedule)
-    s = sub.add_parser("automation", help="show/pause/resume all scheduled actions"); s.add_argument("state", nargs="?", choices=["on", "off"]); s.set_defaults(f=cmd_automation)
-    s = sub.add_parser("probe", help="ad-hoc test of a display"); s.add_argument("--driver", choices=cfgmod.DRIVERS, required=True)
-    s.add_argument("--host", required=True); s.add_argument("--port", type=int); s.add_argument("--id", type=int, default=0); s.set_defaults(f=cmd_probe)
+    s.add_argument(
+        "--days", default="weekdays", help="all|weekdays|weekend|mon,tue,..."
+    )
+    s.add_argument("--on", default="06:00")
+    s.add_argument("--off", default="20:00")
+    s.add_argument(
+        "--set",
+        nargs="?",
+        const="hours",
+        choices=["hours", "off-all"],
+        help="apply hours (or disable) for --days",
+    )
+    s.set_defaults(f=cmd_schedule)
+    s = sub.add_parser("automation", help="show/pause/resume all scheduled actions")
+    s.add_argument("state", nargs="?", choices=["on", "off"])
+    s.set_defaults(f=cmd_automation)
+    s = sub.add_parser("probe", help="ad-hoc test of a display")
+    s.add_argument("--driver", choices=cfgmod.DRIVERS, required=True)
+    s.add_argument("--host", required=True)
+    s.add_argument("--port", type=int)
+    s.add_argument("--id", type=int, default=0)
+    s.set_defaults(f=cmd_probe)
     a = ap.parse_args(argv)
     return a.f(a) or 0

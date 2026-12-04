@@ -2,11 +2,11 @@
 
 # VERIFY: all constants below against the actual displays during commissioning.
 """
+
 import os
 import socket
 import time
 from dataclasses import dataclass
-
 
 SOURCE_IP = ""  # set from config network.source_ip (env DPS_SOURCE_IP overrides)
 
@@ -24,9 +24,12 @@ class Result:
 
 def _txrx(host, port, data, timeout):
     t0 = time.time()
-    src = os.environ.get("DPS_SOURCE_IP") or SOURCE_IP  # optional: force the local address
-    with socket.create_connection((host, port), timeout=timeout,
-                                  source_address=(src, 0) if src else None) as s:
+    src = (
+        os.environ.get("DPS_SOURCE_IP") or SOURCE_IP
+    )  # optional: force the local address
+    with socket.create_connection(
+        (host, port), timeout=timeout, source_address=(src, 0) if src else None
+    ) as s:
         s.settimeout(timeout)
         s.sendall(data)
         try:
@@ -68,15 +71,22 @@ def _mdc(drv, on=None, timeout=5):
         return Result(False, tx=frame, error=str(e))
     p = mdc_parse(rx)
     if p is None:
-        return Result(False, tx=frame, rx=rx, latency_ms=ms,
-                      error="no/invalid response" if not rx else "unparseable response")
+        return Result(
+            False,
+            tx=frame,
+            rx=rx,
+            latency_ms=ms,
+            error="no/invalid response" if not rx else "unparseable response",
+        )
     ack, _cmd, val = p
     if not ack:
         return Result(False, tx=frame, rx=rx, latency_ms=ms, error="display NAK")
     power = "UNKNOWN"
     if val:
         power = "ON" if val[0] == 1 else "OFF"
-    return Result(True, power=power, verified=on is None, tx=frame, rx=rx, latency_ms=ms)
+    return Result(
+        True, power=power, verified=on is None, tx=frame, rx=rx, latency_ms=ms
+    )
 
 
 # --- LG signage ---------------------------------------------------------------
@@ -91,7 +101,11 @@ def lg_parse(rx):
         status = parts[2][:2]
         val = parts[2][2:]
         if status == "OK":
-            return True, ("ON" if val.endswith("01") else "OFF" if val.endswith("00") else "UNKNOWN")
+            return True, (
+                "ON"
+                if val.endswith("01")
+                else "OFF" if val.endswith("00") else "UNKNOWN"
+            )
         return False, "UNKNOWN"
     return None
 
@@ -106,8 +120,15 @@ def _lg(drv, on=None, timeout=5):
     if p is None:
         return Result(False, tx=cmd, rx=rx, latency_ms=ms, error="no/invalid response")
     ok, power = p
-    return Result(ok, power=power, verified=on is None and ok, tx=cmd, rx=rx, latency_ms=ms,
-                  error="" if ok else "display NG")
+    return Result(
+        ok,
+        power=power,
+        verified=on is None and ok,
+        tx=cmd,
+        rx=rx,
+        latency_ms=ms,
+        error="" if ok else "display NG",
+    )
 
 
 def wol(mac, broadcast="255.255.255.255"):

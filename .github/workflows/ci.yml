@@ -15,3 +15,11 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -q
       - run: python -m unittest discover -s tests
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.13" }
+      - run: pip install black
+      - run: black --check dps tests
