@@ -30,7 +30,7 @@ jobs:
       - name: Lint Dockerfile (same tool as it-eng-python)
         run: npx --yes dockerfilelint Dockerfile
       - name: Build on plain Alpine (WizOS needs Faire ECR access)
-        run: docker build --build-arg PYTHON_IMAGE=python:3.13-alpine -t dispctl:ci .
+        run: docker build --build-arg PYTHON_IMAGE=python --build-arg PYTHON_VERSION=3.13-alpine -t dispctl:ci .
       - name: tzdata installed, runs as uid 10001
         run: |
           out=$(docker run --rm dispctl:ci sh -c 'apk info -e tzdata && id -u')

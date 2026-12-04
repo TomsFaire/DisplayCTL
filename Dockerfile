@@ -1,5 +1,6 @@
-ARG PYTHON_IMAGE=632898149584.dkr.ecr.us-east-1.amazonaws.com/wiz/python:3.13.18
-FROM ${PYTHON_IMAGE}
+ARG PYTHON_IMAGE=632898149584.dkr.ecr.us-east-1.amazonaws.com/wiz/python
+ARG PYTHON_VERSION=3.13.18
+FROM ${PYTHON_IMAGE}:${PYTHON_VERSION}
 
 WORKDIR /app
 
