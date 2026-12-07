@@ -282,8 +282,11 @@ def load_secrets(cfg_path):
 
 
 def save_secrets(cfg_path, d):
+    # a new secrets.json takes config.json's owner, so `sudo dps ...` leaves it readable by the daemon
     _write_private(
-        secrets_path(cfg_path), {k: v for k, v in d.items() if k in SECRET_KEYS}
+        secrets_path(cfg_path),
+        {k: v for k, v in d.items() if k in SECRET_KEYS},
+        owner_of=cfg_path,
     )
 
 
@@ -355,8 +358,8 @@ def save(path, cfg):
     _write_private(path, cfg)
 
 
-def _write_private(path, obj):
-    """Atomic 0600 JSON write that keeps the existing file's owner."""
+def _write_private(path, obj, owner_of=None):
+    """Atomic 0600 JSON write. Owner: the existing file's, else owner_of's, else the folder's."""
     path = Path(path)
     with _lock:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -364,11 +367,17 @@ def _write_private(path, obj):
         with os.fdopen(fd, "w") as f:
             json.dump(obj, f, indent=2)
         os.chmod(tmp, 0o600)
-        try:  # `sudo dps ...` must not leave a root-owned file the daemon can't read
-            st = path.stat()
-            os.chown(tmp, st.st_uid, st.st_gid)
-        except (OSError, AttributeError):
-            pass
+        # `sudo dps ...` must not leave a root-owned file the daemon (_dps) can't read
+        for ref in (path, owner_of, path.parent):
+            try:
+                st = Path(ref).stat()
+            except (OSError, TypeError):
+                continue
+            try:
+                os.chown(tmp, st.st_uid, st.st_gid)
+            except (OSError, AttributeError):
+                pass
+            break
         os.replace(tmp, path)
 
 

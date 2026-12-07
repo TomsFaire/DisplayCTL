@@ -39,6 +39,8 @@ dps check-config --probe-oidc                                         # auth: oi
 ```
 MDM alternative: drop `/usr/local/etc/dps/oidc.json` (`issuer`, `client_id`, `client_secret`, `public_url`) before installing the DMG; the installer imports it and deletes the file.
 Break-glass is the local CLI (`sudo dps power off all`, `dps automation off`, ...), which needs no sign-in.
+Sessions last 8 h and are not stored server-side: removing someone from an Okta group, or signing out, does not end a session copied elsewhere
+until it expires. To end every session at once run `sudo dps rotate-session-secret`.
 
 ## Web UI
 * **Displays** — room, IP, power state, status, last action; On / Off / Test (shows raw TX/RX bytes) / Edit / remove; All On / All Off.
@@ -52,6 +54,7 @@ dps public-url https://HOST       # the URL users open; Okta redirects to HOST/a
 dps set-oidc --issuer URL --client-id ID [--redirect-uri URL] | --clear
 dps set-oidc-secret               # prompts for the Okta client secret (never echoed)
 dps import-oidc FILE              # apply an oidc.json pre-seed and delete it
+dps rotate-session-secret         # sign everyone out now
 dps set-port 8090 [--bind ADDR]   # then: sudo launchctl kickstart -k system/com.faire.dps
 dps add "Hudson 4A" 10.20.70.31 [--driver lg_signage --display-id 1 --mac AA:BB:..]
 dps list | remove "Hudson 4A"

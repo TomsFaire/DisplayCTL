@@ -40,6 +40,21 @@ class JsonFormatter(logging.Formatter):
         return json.dumps({**core, **d}, default=str)
 
 
+# The service units set DPS_LOG_DIR; `sudo dps ...` drops it, so CLI audit lines need the same default.
+SERVICE_LOG_DIRS = {
+    "/usr/local/etc/dps/config.json": "/usr/local/var/dps",  # macOS LaunchDaemon
+    "/etc/dps/config.json": "/var/lib/dps",  # Linux systemd unit
+}
+
+
+def log_dir(cfg_path, env):
+    """Folder for dps.log: DPS_LOG_DIR ("" = none), else the service's folder, else beside the config."""
+    if "DPS_LOG_DIR" in env:
+        return Path(env["DPS_LOG_DIR"]) if env["DPS_LOG_DIR"] else None
+    known = SERVICE_LOG_DIRS.get(str(Path(cfg_path)))
+    return Path(known) if known else Path(cfg_path).parent
+
+
 def setup(cfg, cfg_path, env=None, root=None):
     """Configure `root` (default: the root logger). Raises ValueError on a bad DPS_LOG_FORMAT."""
     env = os.environ if env is None else env
@@ -57,8 +72,7 @@ def setup(cfg, cfg_path, env=None, root=None):
         h.close()
 
     handlers = [logging.StreamHandler(sys.stdout)]
-    logdir = env.get("DPS_LOG_DIR")
-    logdir = Path(cfg_path).parent if logdir is None else logdir
+    logdir = log_dir(cfg_path, env)
     problem = None
     if logdir:
         try:
@@ -83,14 +97,15 @@ def setup(cfg, cfg_path, env=None, root=None):
 def cli_audit(cfg, cfg_path, action, display="-", result="OK", env=None, **fields):
     """Append one audit line for a `dps` CLI change to the service log (skipped if unwritable)."""
     env = os.environ if env is None else env
-    logdir = env.get("DPS_LOG_DIR")
-    logdir = Path(cfg_path).parent if logdir is None else logdir
+    logdir = log_dir(cfg_path, env)
     if not logdir:
         return
+    logfile = logdir / "dps.log"
+    existed = logfile.exists()
     try:
         fmt = (env.get("DPS_LOG_FORMAT") or "text").lower()
         h = logging.handlers.RotatingFileHandler(
-            Path(logdir) / "dps.log", maxBytes=2_000_000, backupCount=3
+            logfile, maxBytes=2_000_000, backupCount=3
         )
     except (OSError, ValueError):
         return
@@ -105,15 +120,18 @@ def cli_audit(cfg, cfg_path, action, display="-", result="OK", env=None, **field
         user = getpass.getuser()
     except Exception:
         user = "?"
+    actor = {"type": "cli", "user": user}
+    if env.get("SUDO_USER"):  # who actually typed `sudo dps ...`
+        actor.update(user=env["SUDO_USER"], sudo=True)
     lg.info(
         "cli:%s | %s | %s -> %s",
-        user,
+        actor["user"],
         display,
         action,
         result,
         extra={
             "evt": "audit",
-            "actor": {"type": "cli", "user": user},
+            "actor": actor,
             "display": display,
             "action": action,
             "result": result,
@@ -121,3 +139,9 @@ def cli_audit(cfg, cfg_path, action, display="-", result="OK", env=None, **field
         },
     )
     h.close()
+    if not existed:  # a log file root just created must stay writable by the daemon
+        try:
+            st = logdir.stat()
+            os.chown(logfile, st.st_uid, st.st_gid)
+        except OSError:
+            pass

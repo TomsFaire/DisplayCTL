@@ -149,7 +149,7 @@ class Smoke:
             q.get("redirect_uri", "").startswith(self.app + "/"),
             f"redirect_uri {q.get('redirect_uri')!r} vs app {self.app}",
         )
-        raw = [c for c in h.get_all("Set-Cookie") or [] if c.startswith("dps_oidc=")]
+        raw = [c for c in h.get_all("Set-Cookie") or [] if c.startswith("dps_oidc")]
         attrs_ok = bool(raw) and all(
             a in raw[0] for a in ("HttpOnly", "SameSite=Lax", "Path=/auth")
         )

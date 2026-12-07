@@ -18,7 +18,16 @@ from . import config as cfgmod
 from . import drivers
 
 log = logging.getLogger("dps.web")
-STATE_COOKIE = "dps_oidc"
+STATE_COOKIE = "dps_oidc"  # one per sign-in in flight: dps_oidc_<state prefix>, so parallel tabs don't collide
+
+
+def state_cookie_name(state):
+    """Cookie name for a sign-in's state, or None if `state` isn't one we could have issued."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", state or ""):
+        return None
+    return f"{STATE_COOKIE}_{state[:16]}"
+
+
 CALLBACK_LIMIT = (
     20  # callbacks per client IP per window (Okta does the real brute-force/MFA work)
 )
@@ -84,15 +93,20 @@ class AuthState:
             s = cfgmod.oidc_settings(self.svc.cfg, cfgmod.load_secrets(self.svc.path))
         except ValueError as e:
             return None, str(e)
+        except OSError as e:
+            f = cfgmod.secrets_path(self.svc.path)
+            log.error("cannot read %s: %s", f, e.strerror)
+            return None, (
+                f"Cannot read {f} ({e.strerror}); it must be owned by the service user: "
+                f"sudo chown _dps {f}"
+            )
         return s, ("" if s else "No identity provider is set.")
 
     def get(self):
         s, problem = self.settings()
         if not s:
             return None, None, problem
-        key = tuple(
-            s[k] for k in ("issuer", "client_id", "client_secret", "redirect_uri")
-        )
+        key = json.dumps(s, sort_keys=True)  # any change (role_groups too) rebuilds it
         if key != self._key:
             self.provider, self._key = auth.Provider(s), key
         return s, self.provider, ""
@@ -306,18 +320,23 @@ def make_handler(svc):
                         str(e),
                     ),
                 )
+            st = parse_qs(urlsplit(url).query)["state"][0]
             return self._send(
                 302,
                 headers=[
                     ("Location", url),
-                    self._cookie(STATE_COOKIE, state, auth.STATE_TTL_S, "/auth", "Lax"),
+                    self._cookie(
+                        state_cookie_name(st), state, auth.STATE_TTL_S, "/auth", "Lax"
+                    ),
                 ],
             )
 
         def _callback(self, settings, provider):
             q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
-            c = self._cookies().get(STATE_COOKIE)
-            clear_state = self._cookie(STATE_COOKIE, "", 0, "/auth", "Lax")
+            name = state_cookie_name(q.get("state", ""))
+            c = self._cookies().get(name) if name else None
+            # clear only this sign-in's cookie; other tabs' sign-ins stay valid
+            clear_state = [self._cookie(name, "", 0, "/auth", "Lax")] if c else []
             try:
                 who = provider.complete(c.value if c else "", q)
             except auth.NotInGroup as e:
@@ -333,7 +352,7 @@ def make_handler(svc):
                         "You are not in a DisplayCTL group",
                         "<p>Ask IT to add you to dispctl-viewers, dispctl-operators or dispctl-admins in Okta.</p>",
                     ),
-                    [clear_state],
+                    clear_state,
                 )
             except auth.AuthError as e:
                 self._audit(self._actor(), "auth.callback_error", "FAILED", str(e))
@@ -344,7 +363,7 @@ def make_handler(svc):
                         '<p><a href="/auth/login">Try again</a></p>',
                         str(e),
                     ),
-                    [clear_state],
+                    clear_state,
                 )
             self._audit(self._actor(who), "auth.login", "OK")
             tok = auth.make_session(settings["session_secret"], who)
@@ -352,7 +371,7 @@ def make_handler(svc):
                 302,
                 headers=[
                     ("Location", "/"),
-                    clear_state,
+                    *clear_state,
                     self._cookie(self._cookie_name(), tok, auth.SESSION_S),
                 ],
             )

@@ -46,6 +46,15 @@ Then in a browser:
 ## Break-glass
 No sign-in is needed on the Mac itself: `sudo dps power off all`, `sudo dps automation off`, `sudo dps schedule ...`. Each CLI change is logged with the OS user.
 
+## Revoking access
+Sessions last 8 hours and are not stored on the Mac mini. Removing someone from the Okta groups takes effect at their next sign-in. To end every session now, for example after someone leaves or a laptop is lost, run:
+
+```
+sudo dps rotate-session-secret
+```
+
+Everyone signs in again with Okta.
+
 ## Rolling back
 Reinstall the previous DMG (0.3.x). Its PIN login needs `sudo dps set-pin` again: 0.4.0 removed the old `pin_hash` from `config.json` the first time it saved the config.
 
@@ -53,6 +62,7 @@ Reinstall the previous DMG (0.3.x). Its PIN login needs `sudo dps set-pin` again
 | Symptom | Likely cause |
 |---|---|
 | UI shows "Sign-in is not configured" | `set-oidc`, `set-oidc-secret` or `public-url` not done; `dps check-config` says which |
+| Setup page says "Cannot read .../secrets.json" | File isn't owned by the service user (e.g. copied in by hand): `sudo chown _dps /usr/local/etc/dps/secrets.json` |
 | "Can't reach the identity provider" (502) | Mac mini can't reach Okta on 443; run `dps check-config --probe-oidc` |
 | Okta error page: redirect URI mismatch | Registered URI differs from `https://<public URL>/auth/callback` |
 | "You are not in a DisplayCTL group" | User isn't in `dispctl-viewers` / `-operators` / `-admins`, or the groups claim filter isn't set on the app |

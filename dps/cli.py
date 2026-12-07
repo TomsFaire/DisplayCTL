@@ -174,6 +174,25 @@ def cmd_set_oidc(a):
     print("Then store the client secret: sudo dps set-oidc-secret")
 
 
+def cmd_rotate_session_secret(a):
+    """New session-signing key: every browser session ends at once (Okta client secret kept)."""
+    import secrets as _secrets
+
+    p, cfg = _load(a)
+    sec = cfgmod.read_secrets_file(p)
+    sec["session_secret"] = _secrets.token_hex(32)
+    cfgmod.save_secrets(p, sec)
+    _audit(
+        p,
+        cfg,
+        "config.change",
+        summary="session secret rotated: all sessions signed out",
+    )
+    print(
+        "Session secret rotated: everyone is signed out and must sign in again with Okta."
+    )
+
+
 IMPORT_KEYS = {"issuer", "client_id", "client_secret", "redirect_uri", "public_url"}
 
 
@@ -487,6 +506,10 @@ def main(argv=None):
     sub.add_parser(
         "set-oidc-secret", help="store the OIDC client secret (prompts)"
     ).set_defaults(f=cmd_set_oidc_secret)
+    sub.add_parser(
+        "rotate-session-secret",
+        help="sign everyone out now (e.g. after removing someone from an Okta group)",
+    ).set_defaults(f=cmd_rotate_session_secret)
     s = sub.add_parser(
         "import-oidc", help="apply an oidc.json pre-seed (MDM) and delete it"
     )

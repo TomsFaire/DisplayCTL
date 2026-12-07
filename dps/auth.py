@@ -181,6 +181,8 @@ class Provider:
         if not code:
             raise AuthError("callback has no code")
         tokens = self._token(code, st["verifier"])
+        if not isinstance(tokens, dict):
+            raise AuthError("token response is not a JSON object")
         c = self._claims(tokens.get("id_token", ""), st["nonce"])
         role = role_for(c.get("groups"), self.s["role_groups"])
         who = {
@@ -235,6 +237,8 @@ class Provider:
             c = json.loads(_unb64(id_token.split(".")[1]))
         except Exception:
             raise AuthError("token response has no usable id_token") from None
+        if not isinstance(c, dict):
+            raise AuthError("id_token payload is not a JSON object")
         now = time.time()
         if str(c.get("iss", "")).rstrip("/") != self.issuer:
             raise AuthError("id_token iss does not match the issuer")

@@ -47,7 +47,7 @@ At its login form, use claims like `{"email":"admin@test","name":"Admin","groups
 - [ ] Rung 3 and later also:
   - wrong client secret gives "Sign-in failed: token exchange failed"
   - removing a user from a group takes effect at their next sign-in
-  - rotating the session secret signs everyone out (delete `session_secret` from `secrets.json`, run `set-oidc-secret`)
+  - `sudo dps rotate-session-secret` signs everyone out
 
 ## Offline-display events (any rung, with the QM)
 - [ ] Unplug the QM's network. Within a minute the log has one `display.offline` line, then a `display.unreachable` line each minute with a growing `offline_for_s`.

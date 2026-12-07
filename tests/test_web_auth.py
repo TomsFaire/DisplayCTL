@@ -46,7 +46,7 @@ class SignInTests(ServerBase):
             r.getheader("Location").startswith(self.fake.issuer + "/authorize?")
         )
         raw = r.getheader("Set-Cookie")
-        self.assertIn("dps_oidc=", raw)
+        self.assertRegex(raw, r"^dps_oidc_[A-Za-z0-9_-]{16}=")
         for attr in ("HttpOnly", "SameSite=Lax", "Path=/auth", "Max-Age=600"):
             self.assertIn(attr, raw)
 
@@ -55,7 +55,9 @@ class SignInTests(ServerBase):
         self.assertEqual(r.status, 302)
         self.assertEqual(r.getheader("Location"), "/")
         self.assertIn("dps", self.b.jar)
-        self.assertNotIn("dps_oidc", self.b.jar)  # state cookie cleared
+        self.assertFalse(
+            [k for k in self.b.jar if k.startswith("dps_oidc")]
+        )  # state cookie cleared
         raw = [c for c in r.headers.get_all("Set-Cookie") if c.startswith("dps=")][0]
         for attr in ("HttpOnly", "SameSite=Strict", "Path=/"):
             self.assertIn(attr, raw)
