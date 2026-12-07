@@ -1,41 +1,99 @@
-"""Stdlib HTTP server: JSON API + single-page UI. PIN login, signed cookie sessions."""
+"""Stdlib HTTP server: JSON API + single-page UI. Okta (OIDC) sign-in, role-checked routes."""
 
-import hashlib
-import hmac
+import html
 import ipaddress
 import json
 import logging
 import re
-import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
+from urllib.parse import parse_qs, urlsplit
 
+from . import auth
 from . import config as cfgmod
 from . import drivers
 
 log = logging.getLogger("dps.web")
-SESSION_S = 12 * 3600
-_fails = {}  # ip -> (count, first_ts)
+STATE_COOKIE = "dps_oidc"
+
+# Every API route and the lowest role allowed to call it. Checked before any handler runs,
+# so a route cannot ship without a role. Patterns are full matches on the path.
+ROUTES = [
+    ("GET", r"/api/state", "viewer"),
+    ("POST", r"/api/logout", "viewer"),
+    ("POST", r"/api/displays/[^/]+/(status|test)", "operator"),
+    ("POST", r"/api/displays/[^/]+/(on|off)", "operator"),
+    ("POST", r"/api/automation", "operator"),
+    ("POST", r"/api/schedule", "admin"),
+    ("POST", r"/api/displays", "admin"),
+    ("POST", r"/api/displays/[^/]+/(update|delete)", "admin"),
+]
 
 
-def make_token(secret, ttl=SESSION_S):
-    exp = str(int(time.time()) + ttl)
-    sig = hmac.new(secret.encode(), exp.encode(), hashlib.sha256).hexdigest()
-    return f"{exp}.{sig}"
+def min_role(method, path):
+    for m, pattern, role in ROUTES:
+        if m == method and re.fullmatch(pattern, path):
+            return role
+    return None
 
 
-def check_token(secret, tok):
-    try:
-        exp, sig = tok.split(".")
-        good = hmac.new(secret.encode(), exp.encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, good) and int(exp) > time.time()
-    except Exception:
-        return False
+def _page(title, body_html, status_note=""):
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>{html.escape(title)}</title><style>"
+        "body{font:15px/1.5 system-ui,sans-serif;max-width:560px;margin:12vh auto;padding:0 16px;color:#1c2330}"
+        "code{background:#f0f2f5;padding:2px 5px;border-radius:4px}a{color:#2a5bd7}"
+        "@media(prefers-color-scheme:dark){body{background:#12151b;color:#e6e9ef}code{background:#2b3240}}"
+        f"</style></head><body><h2>{html.escape(title)}</h2>{body_html}"
+        f'<p style="color:#6b7585">{html.escape(status_note)}</p></body></html>'
+    ).encode()
+
+
+def setup_page(problem):
+    return _page(
+        "Sign-in is not configured",
+        "<p>The display schedule is still running. To enable the web UI, on this Mac run:</p>"
+        "<p><code>sudo dps public-url https://&lt;this-host&gt;</code><br>"
+        "<code>sudo dps set-oidc --issuer https://faire.okta.com --client-id &lt;id&gt;</code><br>"
+        "<code>sudo dps set-oidc-secret</code></p>"
+        "<p>See <code>docs/sso-rollout.md</code>.</p>",
+        problem,
+    )
+
+
+class AuthState:
+    """Builds the OIDC provider from config + secrets, rebuilding it when they change."""
+
+    def __init__(self, svc):
+        self.svc = svc
+        self._key = None
+        self.provider = None
+
+    def settings(self):
+        """(settings or None, problem string)."""
+        try:
+            s = cfgmod.oidc_settings(self.svc.cfg, cfgmod.load_secrets(self.svc.path))
+        except ValueError as e:
+            return None, str(e)
+        return s, ("" if s else "No identity provider is set.")
+
+    def get(self):
+        s, problem = self.settings()
+        if not s:
+            return None, None, problem
+        key = tuple(
+            s[k] for k in ("issuer", "client_id", "client_secret", "redirect_uri")
+        )
+        if key != self._key:
+            self.provider, self._key = auth.Provider(s), key
+        return s, self.provider, ""
 
 
 def make_handler(svc):
     page = resources.files("dps").joinpath("ui.html").read_bytes()
+    authst = AuthState(svc)
 
     class H(BaseHTTPRequestHandler):
         server_version = "dps"
@@ -56,6 +114,9 @@ def make_handler(svc):
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
+
+        def _html(self, code, body, headers=()):
+            return self._send(code, body, "text/html; charset=utf-8", headers)
 
         def _json(self):
             n = int(self.headers.get("Content-Length") or 0)
@@ -89,10 +150,30 @@ def make_handler(svc):
             ip = ipaddress.ip_address(self._client_ip())
             return any(ip in ipaddress.ip_network(c, strict=False) for c in cidrs)
 
-        def _authed(self):
-            c = SimpleCookie(self.headers.get("Cookie", ""))
-            return "dps" in c and check_token(svc.cfg["session_secret"], c["dps"].value)
+        def _https(self):
+            return cfgmod.public_url(svc.cfg).startswith("https://") or (
+                self._via_proxy()
+                and self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+            )
 
+        def _cookie_name(self):
+            return "__Host-dps" if self._https() else "dps"
+
+        def _cookies(self):
+            return SimpleCookie(self.headers.get("Cookie", ""))
+
+        def _cookie(self, name, value, max_age, path="/", samesite="Strict"):
+            c = f"{name}={value}; Path={path}; HttpOnly; SameSite={samesite}; Max-Age={max_age}"
+            return ("Set-Cookie", c + ("; Secure" if self._https() else ""))
+
+        def _session(self, settings):
+            c = self._cookies().get(self._cookie_name())
+            return c and auth.read_session(settings["session_secret"], c.value)
+
+        def _audit(self, actor, action, result, error=""):
+            svc.event(actor, "-", action, result, error)
+
+        # -- dispatch
         def _dispatch(self, method):
             try:
                 if not self._allowed():
@@ -103,7 +184,10 @@ def make_handler(svc):
                     host = (self.headers.get("Host") or "").lower()
                     if pub and host != pub.split("://", 1)[1]:
                         return self._send(302, headers=[("Location", pub + "/")])
-                    return self._send(200, page, "text/html; charset=utf-8")
+                    settings, _, problem = authst.get()
+                    if not settings:
+                        return self._html(200, setup_page(problem))
+                    return self._html(200, page)
                 if method == "GET" and path == "/healthz":
                     return self._send(
                         200,
@@ -113,13 +197,26 @@ def make_handler(svc):
                             "automation": svc.cfg["automation"]["enabled"],
                         },
                     )
-                if method == "POST" and path == "/api/login":
-                    return self._login()
-                if not self._authed():
-                    return self._send(401, {"error": "auth required"})
+                settings, provider, problem = authst.get()
+                if not settings:
+                    return self._send(
+                        503, {"error": "sign-in not configured: " + problem}
+                    )
+                if method == "GET" and path == "/auth/login":
+                    return self._login(provider)
+                if method == "GET" and path == "/auth/callback":
+                    return self._callback(settings, provider)
+                need = min_role(method, path)
+                who = self._session(settings)
+                if not who:
+                    return self._send(401, {"error": "sign-in required"})
                 if method == "POST" and self.headers.get("X-DPS") != "1":  # CSRF guard
                     return self._send(403, {"error": "bad request"})
-                return self._api(method, path)
+                if need is None:
+                    return self._send(404, {"error": "not found"})
+                if not auth.role_at_least(who["role"], need):
+                    return self._send(403, {"error": f"needs the {need} role"})
+                return self._api(method, path, who, provider)
             except (ValueError, KeyError, json.JSONDecodeError) as e:
                 self._send(400, {"error": str(e)})
             except Exception:
@@ -129,53 +226,89 @@ def make_handler(svc):
         do_GET = lambda self: self._dispatch("GET")
         do_POST = lambda self: self._dispatch("POST")
 
-        # -- routes
-        def _login(self):
-            ip = self._client_ip()
-            n, t0 = _fails.get(ip, (0, 0))
-            if n >= 5 and time.time() - t0 < 60:
-                return self._send(429, {"error": "too many attempts, wait a minute"})
-            if n >= 5:
-                n = 0
-            pin = str(self._json().get("pin", ""))
-            if cfgmod.check_pin(pin, svc.cfg["pin_hash"]):
-                _fails.pop(ip, None)
-                https = cfgmod.public_url(svc.cfg).startswith("https://") or (
-                    self._via_proxy()
-                    and self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        # -- sign-in
+        def _login(self, provider):
+            try:
+                url, state = provider.login_redirect()
+            except auth.AuthError as e:
+                log.error("sign-in unavailable: %s", e)
+                return self._html(
+                    502,
+                    _page(
+                        "Can't reach the identity provider",
+                        '<p>Try again in a minute. <a href="/auth/login">Retry</a></p>',
+                        str(e),
+                    ),
                 )
-                cookie = (
-                    f"dps={make_token(svc.cfg['session_secret'])}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_S}"
-                    + ("; Secure" if https else "")
-                )
-                return self._send(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
-            _fails[ip] = (n + 1, t0 if n else time.time())
-            time.sleep(0.5)
             return self._send(
-                401,
-                {
-                    "error": (
-                        "wrong PIN"
-                        if svc.cfg["pin_hash"]
-                        else "no PIN set: run `dps set-pin` on the host"
-                    )
-                },
+                302,
+                headers=[
+                    ("Location", url),
+                    self._cookie(STATE_COOKIE, state, auth.STATE_TTL_S, "/auth", "Lax"),
+                ],
             )
 
-        def _api(self, method, path):
+        def _callback(self, settings, provider):
+            q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            c = self._cookies().get(STATE_COOKIE)
+            clear_state = self._cookie(STATE_COOKIE, "", 0, "/auth", "Lax")
+            try:
+                who = provider.complete(c.value if c else "", q)
+            except auth.NotInGroup as e:
+                self._audit(e.email or "unknown", "auth.denied", "DENIED", str(e))
+                return self._html(
+                    403,
+                    _page(
+                        "You are not in a DisplayCTL group",
+                        "<p>Ask IT to add you to dispctl-viewers, dispctl-operators or dispctl-admins in Okta.</p>",
+                    ),
+                    [clear_state],
+                )
+            except auth.AuthError as e:
+                self._audit("unknown", "auth.callback_error", "FAILED", str(e))
+                return self._html(
+                    400,
+                    _page(
+                        "Sign-in failed",
+                        '<p><a href="/auth/login">Try again</a></p>',
+                        str(e),
+                    ),
+                    [clear_state],
+                )
+            self._audit(who["email"], "auth.login", "OK", who["role"])
+            tok = auth.make_session(settings["session_secret"], who)
+            return self._send(
+                302,
+                headers=[
+                    ("Location", "/"),
+                    clear_state,
+                    self._cookie(self._cookie_name(), tok, auth.SESSION_S),
+                ],
+            )
+
+        # -- API (role already checked)
+        def _api(self, method, path, who, provider):
+            actor = who["email"]
             if method == "GET" and path == "/api/state":
-                return self._send(200, svc.snapshot())
+                snap = svc.snapshot()
+                snap["me"] = {k: who.get(k, "") for k in ("email", "name", "role")}
+                return self._send(200, snap)
             if method == "POST" and path == "/api/logout":
+                self._audit(actor, "auth.logout", "OK")
+                pub = cfgmod.public_url(svc.cfg)
                 return self._send(
                     200,
-                    {"ok": True},
-                    headers=[("Set-Cookie", "dps=; Path=/; Max-Age=0")],
+                    {
+                        "ok": True,
+                        "logout_url": provider.logout_url(pub + "/") if pub else None,
+                    },
+                    headers=[self._cookie(self._cookie_name(), "", 0)],
                 )
             if method == "POST" and path == "/api/automation":
                 en = bool(self._json()["enabled"])
                 svc.mutate(lambda c: c["automation"].__setitem__("enabled", en))
                 svc.event(
-                    "user", "ALL", "AUTOMATION " + ("ENABLED" if en else "PAUSED"), "OK"
+                    actor, "ALL", "AUTOMATION " + ("ENABLED" if en else "PAUSED"), "OK"
                 )
                 return self._send(200, {"ok": True})
             if method == "POST" and path == "/api/schedule":
@@ -229,7 +362,7 @@ def make_handler(svc):
                     svc.mutate(f)
                     return self._send(200, {"ok": True})
                 if act in ("on", "off"):
-                    r = svc.manual(did, act == "on")
+                    r = svc.manual(did, act == "on", actor)
                     return self._send(200, {"ok": r.ok, "error": r.error})
                 r = svc.poll(d) if act == "status" else drivers.get_power(d)
                 return self._send(

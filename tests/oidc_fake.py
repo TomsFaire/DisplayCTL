@@ -71,6 +71,11 @@ class FakeOIDC:
                     self.send_header("Location", loc)
                     self.end_headers()
                     return
+                if u.path == "/logout" and q.get("post_logout_redirect_uri"):
+                    self.send_response(302)
+                    self.send_header("Location", q["post_logout_redirect_uri"])
+                    self.end_headers()
+                    return
                 self._json(404, {"error": "not_found"})
 
             def do_POST(self):

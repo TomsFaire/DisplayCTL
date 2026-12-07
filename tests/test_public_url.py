@@ -16,6 +16,11 @@ from unittest import mock
 
 from dps import cli, config as C, service as S, web
 
+try:
+    from tests.oidc_fake import FakeOIDC
+except ImportError:  # unittest discover -s tests
+    from oidc_fake import FakeOIDC
+
 
 class PublicUrlConfigTests(unittest.TestCase):
     def test_default_is_empty(self):
@@ -118,8 +123,18 @@ class PublicUrlWebTests(unittest.TestCase):
         p = tmp / "c.json"
         cfg = C.default_config()
         cfg["web"]["public_url"] = public_url
-        cfg["pin_hash"] = C.hash_pin("123456")
+        env = mock.patch.dict(os.environ, {"DPS_OIDC_INSECURE_TEST": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        fake = FakeOIDC()
+        self.addCleanup(fake.close)
+        cfg["auth"]["oidc"].update(issuer=fake.issuer, client_id=fake.client_id)
+        if not public_url:
+            cfg["auth"]["oidc"]["redirect_uri"] = "http://127.0.0.1/auth/callback"
         C.save(p, cfg)
+        C.save_secrets(
+            p, {"oidc_client_secret": fake.client_secret, "session_secret": "k" * 64}
+        )
         svc = S.Service(p)
         with socket.socket() as t:
             t.bind(("127.0.0.1", 0))
@@ -138,9 +153,8 @@ class PublicUrlWebTests(unittest.TestCase):
         return r
 
     def login(self, headers=None):
-        return self.req(
-            "POST", "/api/login", {**(headers or {})}, json.dumps({"pin": "123456"})
-        )
+        """Start sign-in; its state cookie carries the same Secure rule as the session."""
+        return self.req("GET", "/auth/login", {**(headers or {})})
 
     def test_https_public_url_forces_secure_cookie(self):
         self.start("https://dispctl-nyc.example.com")

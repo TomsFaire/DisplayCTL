@@ -42,8 +42,13 @@ def cmd_run(a):
     except ValueError as e:
         sys.exit(str(e))
     svc = Service(path)
-    if not svc.cfg["pin_hash"]:
-        logging.warning("No PIN set - nobody can log in. Run: sudo dps set-pin")
+    try:
+        if not cfgmod.oidc_settings(svc.cfg, cfgmod.load_secrets(path)):
+            logging.warning(
+                "Sign-in not configured: the web UI is disabled. Run: sudo dps set-oidc"
+            )
+    except ValueError as e:
+        logging.warning("Sign-in incomplete, web UI disabled: %s", e)
     port = a.port or (
         int(os.environ["DPS_PORT"]) if os.environ.get("DPS_PORT") else None
     )
@@ -59,7 +64,6 @@ def cmd_check(a):
     p, cfg = _load(a)
     print(
         f"OK: {p}  ({len(cfg['displays'])} displays, port {cfg['web']['port']}, "
-        f"PIN {'set' if cfg['pin_hash'] else 'NOT SET'}, "
         f"public URL {cfgmod.public_url(cfg) or 'not set'})"
     )
     try:
@@ -138,19 +142,6 @@ def cmd_public_url(a):
     cfg["web"]["public_url"] = url
     cfgmod.save(p, cfg)
     print(f"Public URL: {url or 'not set'} (takes effect immediately).")
-
-
-def cmd_set_pin(a):
-    p, cfg = _load(a)
-    pin = a.pin or getpass.getpass("New PIN (4-12 digits): ")
-    if not a.pin and getpass.getpass("Repeat PIN: ") != pin:
-        sys.exit("PINs do not match")
-    try:
-        cfg["pin_hash"] = cfgmod.hash_pin(pin)
-    except ValueError as e:
-        sys.exit(str(e))
-    cfgmod.save(p, cfg)
-    print("PIN updated (takes effect immediately).")
 
 
 def cmd_set_port(a):
@@ -338,9 +329,6 @@ def main(argv=None):
     s.add_argument("--bind")
     s.set_defaults(f=cmd_run)
     sub.add_parser("check-config", help="validate config").set_defaults(f=cmd_check)
-    s = sub.add_parser("set-pin", help="set the web UI PIN")
-    s.add_argument("pin", nargs="?")
-    s.set_defaults(f=cmd_set_pin)
     s = sub.add_parser("set-oidc", help="set Okta/OIDC issuer, client ID, redirect URI")
     s.add_argument("--issuer", help="e.g. https://faire.okta.com")
     s.add_argument("--client-id")

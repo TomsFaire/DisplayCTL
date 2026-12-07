@@ -1,11 +1,8 @@
-"""Config load/save. Plain JSON, zero third-party deps (safe to run before login)."""
+"""Config load/save. Plain JSON, zero third-party deps. Secrets live in secrets.json, not here."""
 
-import hashlib
-import hmac
 import json
 import os
 import re
-import secrets
 import tempfile
 import threading
 from pathlib import Path
@@ -62,8 +59,6 @@ def default_config():
                 },
             }
         },
-        "pin_hash": None,
-        "session_secret": secrets.token_hex(32),
         "schedule": {
             d: {"enabled": d not in ("sat", "sun"), "on": "06:00", "off": "20:00"}
             for d in DAYS
@@ -217,7 +212,7 @@ def _validate_oidc(o):
             )
 
 
-def oidc_settings(cfg, secrets):
+def oidc_settings(cfg, sec):
     """Effective OIDC settings (env overrides config), or None when sign-in is not configured.
 
     Raises ValueError when it is configured but incomplete (no redirect URI, secret missing/short).
@@ -241,10 +236,10 @@ def oidc_settings(cfg, secrets):
                 "set web.public_url (dps public-url https://...) or auth.oidc.redirect_uri"
             )
         o["redirect_uri"] = pub + "/auth/callback"
-    o["client_secret"] = secrets.get("oidc_client_secret") or ""
+    o["client_secret"] = sec.get("oidc_client_secret") or ""
     if not o["client_secret"]:
         raise ValueError("OIDC client secret missing: run `sudo dps set-oidc-secret`")
-    o["session_secret"] = secrets.get("session_secret") or ""
+    o["session_secret"] = sec.get("session_secret") or ""
     if len(o["session_secret"]) < MIN_SESSION_SECRET:
         raise ValueError(
             f"session secret missing or shorter than {MIN_SESSION_SECRET} chars: run `sudo dps set-oidc-secret`"
@@ -338,14 +333,12 @@ def load(path):
             return cfg
         cfg = json.loads(path.read_text())
     base = default_config()
-    base["session_secret"] = cfg.get("session_secret") or base["session_secret"]
     for k in ("site", "web"):
         base[k].update(cfg.get(k, {}))
     base["schedule"].update(cfg.get("schedule", {}))
     base["automation"].update(cfg.get("automation", {}))
     base["network"].update(cfg.get("network", {}))
     base["auth"]["oidc"].update(cfg.get("auth", {}).get("oidc", {}))
-    base["pin_hash"] = cfg.get("pin_hash")
     base["displays"] = cfg.get("displays", [])
     return validate(base)
 
@@ -363,7 +356,7 @@ def _write_private(path, obj):
         with os.fdopen(fd, "w") as f:
             json.dump(obj, f, indent=2)
         os.chmod(tmp, 0o600)
-        try:  # `sudo dps set-pin` must not leave a root-owned file the daemon can't read
+        try:  # `sudo dps ...` must not leave a root-owned file the daemon can't read
             st = path.stat()
             os.chown(tmp, st.st_uid, st.st_gid)
         except (OSError, AttributeError):
@@ -400,23 +393,3 @@ def make_display(cfg, data):
         "enabled": bool(data.get("enabled", True)),
     }
     return d
-
-
-# --- PIN handling -------------------------------------------------------------
-def hash_pin(pin):
-    if not re.fullmatch(r"\d{4,12}", pin):
-        raise ValueError("PIN must be 4-12 digits")
-    salt = secrets.token_bytes(16)
-    h = hashlib.scrypt(pin.encode(), salt=salt, n=2**14, r=8, p=1)
-    return f"scrypt${salt.hex()}${h.hex()}"
-
-
-def check_pin(pin, stored):
-    if not stored:
-        return False
-    try:
-        _, salt, h = stored.split("$")
-        got = hashlib.scrypt(pin.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1)
-        return hmac.compare_digest(got.hex(), h)
-    except Exception:
-        return False

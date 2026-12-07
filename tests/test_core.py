@@ -58,10 +58,6 @@ class ProtocolTests(unittest.TestCase):
 
 
 class ConfigTests(TmpDirMixin, unittest.TestCase):
-    def test_pin(self):
-        h = C.hash_pin("1234")
-        assert C.check_pin("1234", h) and not C.check_pin("9999", h)
-
     def test_source_ip_validation(self):
         cfg = C.default_config()
         cfg["network"]["source_ip"] = "10.7.130.62"
@@ -184,54 +180,41 @@ class ScheduleTests(TmpDirMixin, unittest.TestCase):
 
 
 class WebTests(TmpDirMixin, unittest.TestCase):
-    def test_proxy_headers_and_secure_cookie(self):
-        import http.client, json
+    def test_allowed_cidrs_use_the_proxy_appended_address(self):
+        import http.client
+        import socket
         from dps import web
 
         p = self.tmp / "c.json"
         cfg = C.default_config()
         cfg["web"]["allowed_cidrs"] = ["10.7.0.0/16"]
-        cfg["pin_hash"] = C.hash_pin("123456")
         C.save(p, cfg)
         svc = S.Service(p)
-        import socket
-
         with socket.socket() as t:
             t.bind(("127.0.0.1", 0))
             port = t.getsockname()[1]
         srv = web.serve(svc, "127.0.0.1", port)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        ).start()
 
-        def post(headers):
+        def get(xff):
             c = http.client.HTTPConnection("127.0.0.1", port)
-            c.request("POST", "/api/login", json.dumps({"pin": "123456"}), headers)
+            c.request("GET", "/healthz", headers={"X-Forwarded-For": xff})
             r = c.getresponse()
             r.read()
-            return r.status, r.getheader("Set-Cookie") or ""
+            c.close()
+            return r.status
 
         try:
-            assert (
-                post({"X-Forwarded-For": "8.8.8.8"})[0] == 403
-            )  # client outside allowed_cidrs, seen via proxy
-            st, ck = post({"X-Forwarded-For": "10.7.1.1", "X-Forwarded-Proto": "https"})
-            assert st == 200 and "Secure" in ck and "HttpOnly" in ck
+            assert get("8.8.8.8") == 403  # client outside allowed_cidrs, seen via proxy
+            assert get("10.7.1.1") == 200
             # a client-supplied XFF chain: only the address the proxy appended counts
-            assert post({"X-Forwarded-For": "10.7.1.1, 8.8.8.8"})[0] == 403
-            # lockout is per forwarded client, not global for the proxy
-            bad = lambda ip: http.client.HTTPConnection("127.0.0.1", port)
-            for _ in range(5):
-                c = bad(0)
-                c.request(
-                    "POST",
-                    "/api/login",
-                    json.dumps({"pin": "x"}),
-                    {"X-Forwarded-For": "10.7.2.2"},
-                )
-                c.getresponse().read()
-            assert post({"X-Forwarded-For": "10.7.3.3"})[0] == 200
-            assert post({"X-Forwarded-For": "10.7.2.2"})[0] == 429
+            assert get("10.7.1.1, 8.8.8.8") == 403
+            assert get("8.8.8.8, 10.7.1.1") == 200
         finally:
             srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
