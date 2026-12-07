@@ -72,13 +72,64 @@ def cmd_check(a):
     )
     try:
         o = cfgmod.oidc_settings(cfg, cfgmod.load_secrets(p))
-        print(
-            f"auth: oidc ({o['issuer']}, redirect {o['redirect_uri']})"
-            if o
-            else "auth: not configured (run `sudo dps set-oidc`)"
-        )
+        problem = "" if o else "not configured (run `sudo dps set-oidc`)"
     except ValueError as e:
-        print(f"auth: INCOMPLETE - {e}")
+        o, problem = None, f"INCOMPLETE - {e}"
+    print(
+        f"auth: oidc ({o['issuer']}, redirect {o['redirect_uri']})"
+        if o
+        else f"auth: {problem}"
+    )
+    if getattr(a, "probe_oidc", False):
+        if not o:
+            _fail("probe: sign-in is not configured")
+        _probe_oidc(o)
+
+
+MAX_SKEW_S = 60
+
+
+def _fail(msg):
+    print(msg)
+    sys.exit(1)
+
+
+def _server_date(url):
+    """The identity provider's Date header (for a clock check), or None."""
+    import ssl
+    import urllib.request
+
+    with urllib.request.urlopen(
+        url, timeout=10, context=ssl.create_default_context()
+    ) as r:
+        return r.headers.get("Date")
+
+
+def _probe_oidc(o):
+    import email.utils
+    import time
+
+    from . import auth
+
+    url = o["issuer"] + "/.well-known/openid-configuration"
+    try:
+        d = auth.Provider(o).discover()
+        print(f"probe: discovery OK ({d['issuer']}; PKCE S256 supported)")
+    except auth.AuthError as e:
+        _fail(f"probe: discovery FAILED - {e}")
+    try:
+        date = _server_date(url)
+    except OSError as e:
+        _fail(f"probe: discovery FAILED on second request - {e}")
+    if not date:
+        print("probe: clock not checked (no Date header)")
+        return
+    skew = int(time.time() - email.utils.parsedate_to_datetime(date).timestamp())
+    if abs(skew) > MAX_SKEW_S:
+        _fail(
+            f"probe: clock is off by {skew}s versus the identity provider; fix NTP (ID tokens allow {auth.SKEW_S}s)"
+        )
+    print(f"probe: clock OK ({skew:+d}s)")
 
 
 def cmd_set_oidc(a):
@@ -420,7 +471,13 @@ def main(argv=None):
     s.add_argument("--port", type=int)
     s.add_argument("--bind")
     s.set_defaults(f=cmd_run)
-    sub.add_parser("check-config", help="validate config").set_defaults(f=cmd_check)
+    s = sub.add_parser("check-config", help="validate config")
+    s.add_argument(
+        "--probe-oidc",
+        action="store_true",
+        help="also check the identity provider is reachable and the clock is right",
+    )
+    s.set_defaults(f=cmd_check)
     s = sub.add_parser("set-oidc", help="set Okta/OIDC issuer, client ID, redirect URI")
     s.add_argument("--issuer", help="e.g. https://faire.okta.com")
     s.add_argument("--client-id")
