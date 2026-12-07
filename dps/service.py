@@ -65,22 +65,97 @@ class Service:
         self.stop = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=8)
         self._last_poll = 0
+        self._last_heartbeat = None
+        self.clock = time.time  # injectable for tests
 
     def now(self):
         return datetime.now(ZoneInfo(self.cfg["site"]["timezone"]))
 
-    def event(self, actor, disp, action, result, error=""):
+    def event(self, actor, disp, action, result, error="", **fields):
+        """Record a user/scheduler/cli action: in-memory feed + one `evt=audit` log line.
+
+        `actor` is a dict {type: user|scheduler|cli, email?, role?, ip?, user?} or a bare type string.
+        Never pass tokens, cookies, codes or secrets in `fields`.
+        """
+        actor = dict(actor) if isinstance(actor, dict) else {"type": str(actor)}
+        who = actor.get("email") or actor.get("user") or actor.get("type", "?")
         self.events.appendleft(
             {
                 "t": self.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "actor": actor,
+                "actor": who,
                 "display": disp,
                 "action": action,
                 "result": result,
                 "error": error,
             }
         )
-        log.info("%s | %s | %s -> %s %s", actor, disp, action, result, error)
+        extra = {
+            "evt": "audit",
+            "actor": actor,
+            "display": disp,
+            "action": action,
+            "result": result,
+            **fields,
+        }
+        if error:
+            extra["error"] = error
+        log.info("%s | %s | %s -> %s %s", who, disp, action, result, error, extra=extra)
+
+    def _watch(self, d, ok, error, from_poll=True):
+        """Log reachability transitions: offline once, unreachable on each poll, recovered once.
+
+        While a display with monitor_when_off=False is scheduled OFF, nothing is reported; if it
+        is still down when it should be on, `offline` is reported then.
+        """
+        st = self._st(d["id"])
+        now = self.clock()
+        ctx = {
+            "display_id": d["id"],
+            "display_name": d["name"],
+            "ip": d["ip"],
+            "driver": d["driver"],
+            "site": self.cfg["site"]["name"],
+        }
+        if ok:
+            if st.get("offline_reported"):
+                secs = int(now - st["offline_since"])
+                log.info(
+                    "display %s recovered after %ss",
+                    d["name"],
+                    secs,
+                    extra={"evt": "display.recovered", "offline_for_s": secs, **ctx},
+                )
+            st.update(offline_since=None, offline_reported=False)
+            return
+        if st.get("offline_since") is None:
+            st["offline_since"] = now
+        quiet = d.get("monitor_when_off", True) is False and not intended(
+            self.cfg, self.now()
+        )
+        if quiet:
+            return
+        if not st.get("offline_reported"):
+            st["offline_reported"] = True
+            log.warning(
+                "display %s offline: %s",
+                d["name"],
+                error,
+                extra={"evt": "display.offline", "error": error, **ctx},
+            )
+        elif from_poll:
+            secs = int(now - st["offline_since"])
+            log.warning(
+                "display %s still unreachable (%ss): %s",
+                d["name"],
+                secs,
+                error,
+                extra={
+                    "evt": "display.unreachable",
+                    "offline_for_s": secs,
+                    "error": error,
+                    **ctx,
+                },
+            )
 
     def maybe_reload(self):
         try:
@@ -128,6 +203,7 @@ class Service:
         st = self._st(d["id"])
         act = "ON" if on else "OFF"
         r = drivers.set_power(d, on, timeout=5)
+        self._watch(d, r.ok, r.error, from_poll=False)
         st.update(
             last_action=act,
             last_time=self.now().strftime("%H:%M:%S"),
@@ -145,6 +221,7 @@ class Service:
     def poll(self, d):
         st = self._st(d["id"])
         r = drivers.get_power(d, timeout=4)
+        self._watch(d, r.ok, r.error)
         st["reachable"] = r.ok
         if r.ok:
             st.update(power=r.power, error="")
@@ -153,6 +230,48 @@ class Service:
         else:
             st.update(power="UNKNOWN", error=r.error)
         return r
+
+    def scheduled_apply(self, d, on):
+        """Scheduler path: apply, and log display.command_failed once when retries run out."""
+        did = d["id"]
+        self.attempts[did] += 1
+        r = self.apply(d, on, {"type": "scheduler"})
+        if not r.ok and self.attempts[did] == 3:
+            log.error(
+                "display %s: scheduled %s failed after 3 attempts: %s",
+                d["name"],
+                "ON" if on else "OFF",
+                r.error,
+                extra={
+                    "evt": "display.command_failed",
+                    "display_id": did,
+                    "display_name": d["name"],
+                    "action": "ON" if on else "OFF",
+                    "attempts": 3,
+                    "error": r.error,
+                    "site": self.cfg["site"]["name"],
+                },
+            )
+        return r
+
+    def heartbeat(self):
+        rows = [self._st(d["id"]) for d in self.cfg["displays"]]
+        n_unr = sum(1 for r in rows if r.get("reachable") is False)
+        n_fail = sum(1 for r in rows if r.get("status") == "FAILED")
+        log.info(
+            "heartbeat: %d displays, %d unreachable, %d failed",
+            len(rows),
+            n_unr,
+            n_fail,
+            extra={
+                "evt": "heartbeat",
+                "displays": len(rows),
+                "displays_ok": sum(1 for r in rows if r.get("reachable") is True),
+                "displays_unreachable": n_unr,
+                "displays_failed": n_fail,
+                "automation": self.cfg["automation"]["enabled"],
+            },
+        )
 
     def manual(self, did, on, actor="user"):
         d = self.display(did)
@@ -184,8 +303,11 @@ class Service:
             ):
                 todo.append(d)
         for d in todo:
-            self.attempts[d["id"]] += 1
-            self.pool.submit(self.apply, d, want, "scheduler")
+            self.pool.submit(self.scheduled_apply, d, want)
+        t = self.clock()
+        if self._last_heartbeat is None or t - self._last_heartbeat >= 60:
+            self._last_heartbeat = t
+            self.heartbeat()
         if time.time() - self._last_poll > POLL_EVERY_S:
             self._last_poll = time.time()
             for d in self.cfg["displays"]:

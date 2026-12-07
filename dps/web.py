@@ -99,7 +99,10 @@ def make_handler(svc):
         server_version = "dps"
 
         def log_message(self, fmt, *a):
-            log.debug(fmt, *a)
+            # never log query strings: /auth/callback carries the authorization code and state
+            log.debug(
+                fmt, *(x.split("?", 1)[0] if isinstance(x, str) else x for x in a)
+            )
 
         # -- plumbing
         def _send(self, code, body=b"", ctype="application/json", headers=()):
@@ -170,8 +173,16 @@ def make_handler(svc):
             c = self._cookies().get(self._cookie_name())
             return c and auth.read_session(settings["session_secret"], c.value)
 
-        def _audit(self, actor, action, result, error=""):
-            svc.event(actor, "-", action, result, error)
+        def _actor(self, who=None, email=None):
+            a = {"type": "user", "ip": self._client_ip()}
+            if who:
+                a.update(email=who["email"], role=who["role"])
+            elif email:
+                a["email"] = email
+            return a
+
+        def _audit(self, actor, action, result, error="", **fields):
+            svc.event(actor, "-", action, result, error, **fields)
 
         # -- dispatch
         def _dispatch(self, method):
@@ -255,7 +266,12 @@ def make_handler(svc):
             try:
                 who = provider.complete(c.value if c else "", q)
             except auth.NotInGroup as e:
-                self._audit(e.email or "unknown", "auth.denied", "DENIED", str(e))
+                self._audit(
+                    self._actor(email=e.email or "unknown"),
+                    "auth.denied",
+                    "DENIED",
+                    str(e),
+                )
                 return self._html(
                     403,
                     _page(
@@ -265,7 +281,7 @@ def make_handler(svc):
                     [clear_state],
                 )
             except auth.AuthError as e:
-                self._audit("unknown", "auth.callback_error", "FAILED", str(e))
+                self._audit(self._actor(), "auth.callback_error", "FAILED", str(e))
                 return self._html(
                     400,
                     _page(
@@ -275,7 +291,7 @@ def make_handler(svc):
                     ),
                     [clear_state],
                 )
-            self._audit(who["email"], "auth.login", "OK", who["role"])
+            self._audit(self._actor(who), "auth.login", "OK")
             tok = auth.make_session(settings["session_secret"], who)
             return self._send(
                 302,
@@ -286,9 +302,12 @@ def make_handler(svc):
                 ],
             )
 
+        def _change(self, actor, disp, summary):
+            svc.event(actor, disp, "config.change", "OK", summary=summary)
+
         # -- API (role already checked)
         def _api(self, method, path, who, provider):
-            actor = who["email"]
+            actor = self._actor(who)
             if method == "GET" and path == "/api/state":
                 snap = svc.snapshot()
                 snap["me"] = {k: who.get(k, "") for k in ("email", "name", "role")}
@@ -325,14 +344,23 @@ def make_handler(svc):
                             }
 
                 svc.mutate(f)
+                days = ", ".join(d for d in cfgmod.DAYS if d in body)
+                self._change(actor, "ALL", f"schedule changed: {days}")
                 return self._send(200, {"ok": True})
             if method == "POST" and path == "/api/displays":
                 body = self._json()
+                added = {}
 
                 def f(cfg):
-                    cfg["displays"].append(cfgmod.make_display(cfg, body))
+                    added.update(cfgmod.make_display(cfg, body))
+                    cfg["displays"].append(dict(added))
 
                 svc.mutate(f)
+                self._change(
+                    actor,
+                    added["name"],
+                    f"display added: {added['id']} ({added['name']})",
+                )
                 return self._send(200, {"ok": True})
             m = re.fullmatch(
                 r"/api/displays/([^/]+)/(delete|update|on|off|status|test)", path
@@ -349,17 +377,22 @@ def make_handler(svc):
                         )
                     )
                     svc.state.pop(did, None)
+                    self._change(actor, d["name"], f"display deleted: {did}")
                     return self._send(200, {"ok": True})
                 if act == "update":
                     body = self._json()
+                    changed = []
 
                     def f(cfg):
                         new = cfgmod.make_display(cfg, {**body, "id": did})
+                        changed[:] = [k for k in new if new[k] != d.get(k)]
                         cfg["displays"] = [
                             new if x["id"] == did else x for x in cfg["displays"]
                         ]
 
                     svc.mutate(f)
+                    fields = ", ".join(changed) or "no changes"
+                    self._change(actor, d["name"], f"display updated: {did} ({fields})")
                     return self._send(200, {"ok": True})
                 if act in ("on", "off"):
                     r = svc.manual(did, act == "on", actor)

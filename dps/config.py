@@ -391,5 +391,7 @@ def make_display(cfg, data):
         "display_id": int(data.get("display_id", 1 if driver == "lg_signage" else 0)),
         "mac": (data.get("mac") or "").strip(),
         "enabled": bool(data.get("enabled", True)),
+        # False for panels that stop answering when off (LG WoL): no offline alerts while scheduled OFF
+        "monitor_when_off": bool(data.get("monitor_when_off", True)),
     }
     return d

@@ -1,5 +1,6 @@
 """Logging setup: text (default) or JSON lines (DPS_LOG_FORMAT=json), to stdout and a rotating file."""
 
+import getpass
 import json
 import logging
 import logging.handlers
@@ -77,3 +78,46 @@ def setup(cfg, cfg_path, env=None, root=None):
     if problem:
         root.warning("log file disabled (%s); logging to stdout only", problem)
     return handlers
+
+
+def cli_audit(cfg, cfg_path, action, display="-", result="OK", env=None, **fields):
+    """Append one audit line for a `dps` CLI change to the service log (skipped if unwritable)."""
+    env = os.environ if env is None else env
+    logdir = env.get("DPS_LOG_DIR")
+    logdir = Path(cfg_path).parent if logdir is None else logdir
+    if not logdir:
+        return
+    try:
+        fmt = (env.get("DPS_LOG_FORMAT") or "text").lower()
+        h = logging.handlers.RotatingFileHandler(
+            Path(logdir) / "dps.log", maxBytes=2_000_000, backupCount=3
+        )
+    except (OSError, ValueError):
+        return
+    h.setFormatter(
+        JsonFormatter(site=cfg["site"]["name"])
+        if fmt == "json"
+        else logging.Formatter(TEXT_FORMAT)
+    )
+    lg = logging.Logger("dps.cli")
+    lg.addHandler(h)
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = "?"
+    lg.info(
+        "cli:%s | %s | %s -> %s",
+        user,
+        display,
+        action,
+        result,
+        extra={
+            "evt": "audit",
+            "actor": {"type": "cli", "user": user},
+            "display": display,
+            "action": action,
+            "result": result,
+            **fields,
+        },
+    )
+    h.close()

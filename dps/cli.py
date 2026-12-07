@@ -20,6 +20,10 @@ def _load(args):
     return p, cfg
 
 
+def _audit(p, cfg, action, display="-", result="OK", **fields):
+    logs.cli_audit(cfg, p, action, display, result, **fields)
+
+
 def _find(cfg, key):
     k = key.lower()
     for d in cfg["displays"]:
@@ -94,6 +98,16 @@ def cmd_set_oidc(a):
     except ValueError as e:
         sys.exit(str(e))
     cfgmod.save(p, cfg)
+    _audit(
+        p,
+        cfg,
+        "config.change",
+        summary=(
+            "oidc settings cleared"
+            if a.clear
+            else f"oidc settings set (issuer {o['issuer']})"
+        ),
+    )
     if a.clear:
         print("OIDC sign-in settings cleared.")
         return
@@ -112,7 +126,7 @@ def cmd_set_oidc(a):
 def cmd_set_oidc_secret(a):
     import secrets as _secrets
 
-    p, _ = _load(a)
+    p, cfg = _load(a)
     val = getpass.getpass("OIDC client secret: ").strip()
     if not val:
         sys.exit("empty secret")
@@ -123,6 +137,7 @@ def cmd_set_oidc_secret(a):
     if len(sec.get("session_secret", "")) < cfgmod.MIN_SESSION_SECRET:
         sec["session_secret"] = _secrets.token_hex(32)
     cfgmod.save_secrets(p, sec)
+    _audit(p, cfg, "config.change", summary="oidc client secret replaced")
     print(f"Client secret saved to {cfgmod.secrets_path(p)} (mode 600).")
 
 
@@ -141,6 +156,7 @@ def cmd_public_url(a):
         sys.exit(str(e))
     cfg["web"]["public_url"] = url
     cfgmod.save(p, cfg)
+    _audit(p, cfg, "config.change", summary=f"public url set to {url or 'none'}")
     print(f"Public URL: {url or 'not set'} (takes effect immediately).")
 
 
@@ -166,6 +182,7 @@ def cmd_set_port(a):
         cfg["web"]["bind"] = a.bind
     cfgmod.validate(cfg)
     cfgmod.save(p, cfg)
+    _audit(p, cfg, "config.change", summary=f"web port set to {a.port}")
     print(
         f"Web port set to {a.port}. Restart the service to apply (macOS: sudo launchctl kickstart -k system/com.faire.dps; Linux: sudo systemctl restart dps)."
     )
@@ -184,6 +201,9 @@ def cmd_timezone(a):
     except ValueError as e:
         sys.exit(str(e))
     cfgmod.save(p, cfg)
+    _audit(
+        p, cfg, "config.change", summary=f"timezone set to {cfg['site']['timezone']}"
+    )
     print(
         f"Timezone set to {cfg['site']['timezone']} (applies on the next config reload, no restart needed)."
     )
@@ -198,6 +218,7 @@ def cmd_source_ip(a):
         except ValueError as e:
             sys.exit(str(e))
         cfgmod.save(p, cfg)
+        _audit(p, cfg, "config.change", summary="source ip changed")
     print("source ip:", cfg["network"]["source_ip"] or "(OS default)")
 
 
@@ -224,6 +245,13 @@ def cmd_add(a):
     cfg["displays"].append(d)
     cfgmod.validate(cfg)
     cfgmod.save(p, cfg)
+    _audit(
+        p,
+        cfg,
+        "config.change",
+        d["name"],
+        summary=f"display added: {d['id']} ({d['name']})",
+    )
     print(f"added {d['id']}")
 
 
@@ -232,6 +260,7 @@ def cmd_remove(a):
     d = _find(cfg, a.display)
     cfg["displays"].remove(d)
     cfgmod.save(p, cfg)
+    _audit(p, cfg, "config.change", d["name"], summary=f"display deleted: {d['id']}")
     print(f"removed {d['id']}")
 
 
@@ -245,7 +274,7 @@ def cmd_status(a):
 
 
 def cmd_power(a):
-    _, cfg = _load(a)
+    p, cfg = _load(a)
     rc = 0
     for d in _targets(cfg, a.display):
         r = drivers.set_power(d, a.state == "on")
@@ -255,6 +284,14 @@ def cmd_power(a):
             else ("sent, unverified" if r.ok else "FAILED: " + r.error)
         )
         print(f"{d['name']:24} {a.state.upper():4} {flag}")
+        _audit(
+            p,
+            cfg,
+            a.state.upper(),
+            d["name"],
+            "OK" if r.ok else "FAILED",
+            error=r.error,
+        )
         rc |= not r.ok
     return rc
 
@@ -288,6 +325,13 @@ def cmd_schedule(a):
         except ValueError as e:
             sys.exit(str(e))
         cfgmod.save(p, cfg)
+        _audit(
+            p,
+            cfg,
+            "config.change",
+            "ALL",
+            summary=f"schedule changed: {', '.join(days)}",
+        )
     for d in cfgmod.DAYS:
         s = cfg["schedule"][d]
         print(f"{d}  {s['on']} - {s['off']}" if s["enabled"] else f"{d}  (off all day)")
@@ -298,6 +342,9 @@ def cmd_automation(a):
     if a.state:
         cfg["automation"]["enabled"] = a.state == "on"
         cfgmod.save(p, cfg)
+        _audit(
+            p, cfg, "AUTOMATION " + ("ENABLED" if a.state == "on" else "PAUSED"), "ALL"
+        )
     print("automation:", "ENABLED" if cfg["automation"]["enabled"] else "PAUSED")
 
 
