@@ -1,9 +1,12 @@
 <html><body style="font-family:-apple-system,sans-serif">
 <h2>DisplayCTL is installed and running</h2>
 <p>Next steps (Terminal):</p>
-<pre>sudo DPS_CONFIG=/usr/local/etc/dps/config.json dps set-pin     # first install only
-brew install caddy &amp;&amp; sudo /opt/dps/share/install-https.sh     # optional HTTPS on :443</pre>
-<p>Web UI: <code>http://&lt;this-mac&gt;:&lt;port&gt;</code> (first free port from 8000; run <code>dps check-config</code> to see it) (or <code>https://&lt;ip&gt;/</code> after the HTTPS step).<br>
+<p>The display schedule is already running. To turn on the web UI with Okta sign-in (first install only; skip if your MDM pre-seeded <code>oidc.json</code>):</p>
+<pre>brew install caddy &amp;&amp; sudo /opt/dps/share/install-https.sh --hostname &lt;dns-name&gt;
+sudo dps set-oidc --issuer https://faire.okta.com --client-id &lt;client id&gt;
+sudo dps set-oidc-secret
+dps check-config        # should say: auth: oidc</pre>
+<p>Web UI: <code>https://&lt;dns-name&gt;/</code> after the steps above.<br>
 Config: <code>/usr/local/etc/dps/config.json</code> &middot; Logs: <code>/usr/local/var/dps/</code><br>
 Uninstall: <code>sudo /opt/dps/share/uninstall.sh</code></p>
 </body></html>

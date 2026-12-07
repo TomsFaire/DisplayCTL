@@ -1,4 +1,4 @@
-# HTTPS front end for the DPS web UI. Rendered by install-https.sh (__IP__ is replaced).
+# HTTPS front end for the DPS web UI. Rendered by install-https.sh (__SITES__ = [https://<hostname>, ]https://<ip>, https://localhost).
 {
 	admin off
 	storage file_system /usr/local/var/caddy
@@ -7,7 +7,7 @@
 	auto_https disable_redirects
 }
 
-https://__IP__, https://localhost {
+__SITES__ {
 	tls internal
 	encode gzip
 	header Strict-Transport-Security "max-age=31536000"

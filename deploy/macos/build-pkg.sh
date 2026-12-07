@@ -24,6 +24,8 @@ R="$W/root/opt/dps"; mkdir -p "$R/bin" "$R/lib" "$R/share"
 tar -xzf "$W/py.tgz" -C "$R"                                   # -> $R/python
 HOSTPY=${HOSTPY:-python3}
 mkdir -p "$W/src"; cp "$REPO/pyproject.toml" "$W/src/"; cp -R "$REPO/dps" "$W/src/dps"; find "$W/src" -name __pycache__ -prune -exec rm -rf {} +
+cp -R "$HERE/pkg/scripts" "$W/scripts"
+find "$W/src" "$W/scripts" \( -name 'Icon?' -o -name .DS_Store \) -delete   # macOS Finder junk in a local checkout
 printf 'VERSION = "%s"\n' "$VERSION" > "$W/src/dps/_version.py"   # stamp the build copy only, never the repo
 "$HOSTPY" -m pip wheel --quiet --no-deps -w "$W/wheel" "$W/src"   # clean copy: never writes into the repo (build/ may be root-owned)
 "$HOSTPY" -m pip install --quiet --no-deps --no-compile --target "$R/lib" "$W"/wheel/dps-*.whl
@@ -60,7 +62,7 @@ rm -f "$W/smoke.json"
 xattr -cr "$W/root" 2>/dev/null || true       # no ._AppleDouble files in the payload
 export COPYFILE_DISABLE=1
 pkgbuild --quiet --root "$W/root" --identifier com.faire.dps --version "$VERSION" --install-location / \
-  --ownership recommended --scripts "$HERE/pkg/scripts" "$W/component.pkg"
+  --ownership recommended --scripts "$W/scripts" "$W/component.pkg"
 cat > "$W/dist.xml" <<X
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
@@ -78,8 +80,10 @@ productbuild --distribution "$W/dist.xml" --resources "$HERE/pkg/resources" --pa
 cat > "$S/README.txt" <<X
 DisplayCTL $VERSION ($ARCH)
 Double-click the .pkg. This build is unsigned: if macOS blocks it, right-click > Open (or allow it via MDM).
-After install: sudo DPS_CONFIG=/usr/local/etc/dps/config.json dps set-pin   (first install only)
-Optional HTTPS: brew install caddy && sudo /opt/dps/share/install-https.sh
+After a first install (skip if MDM pre-seeded /usr/local/etc/dps/oidc.json):
+  brew install caddy && sudo /opt/dps/share/install-https.sh --hostname <dns-name>
+  sudo dps set-oidc --issuer https://faire.okta.com --client-id <client id>
+  sudo dps set-oidc-secret
 Uninstall: sudo /opt/dps/share/uninstall.sh [--purge]
 X
 rm -f "$OUT/DisplayCTL-$VERSION-$ARCH.dmg"

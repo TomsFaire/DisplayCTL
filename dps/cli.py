@@ -123,6 +123,51 @@ def cmd_set_oidc(a):
     print("Then store the client secret: sudo dps set-oidc-secret")
 
 
+IMPORT_KEYS = {"issuer", "client_id", "client_secret", "redirect_uri", "public_url"}
+
+
+def cmd_import_oidc(a):
+    """Apply an MDM-dropped oidc.json (issuer, client_id, client_secret[, public_url, redirect_uri]),
+    then delete it. Nothing is changed unless the whole file is valid."""
+    import json
+    import secrets as _secrets
+    from pathlib import Path
+
+    p, cfg = _load(a)
+    f = Path(a.file)
+    try:
+        d = json.loads(f.read_text())
+        if not isinstance(d, dict):
+            raise ValueError("must be a JSON object")
+        extra = set(d) - IMPORT_KEYS
+        if extra:
+            raise ValueError(f"unknown keys: {', '.join(sorted(extra))}")
+        for k in ("issuer", "client_id", "client_secret"):
+            if not str(d.get(k, "")).strip():
+                raise ValueError(f"{k} is required")
+        if "public_url" in d:
+            cfg["web"]["public_url"] = cfgmod.normalize_public_url(d["public_url"])
+        o = cfg["auth"]["oidc"]
+        o["issuer"] = str(d["issuer"]).strip().rstrip("/")
+        o["client_id"] = str(d["client_id"]).strip()
+        if "redirect_uri" in d:
+            o["redirect_uri"] = str(d["redirect_uri"]).strip()
+        cfgmod.validate(cfg)
+        sec = cfgmod.read_secrets_file(p)
+        sec["oidc_client_secret"] = str(d["client_secret"]).strip()
+        if len(sec.get("session_secret", "")) < cfgmod.MIN_SESSION_SECRET:
+            sec["session_secret"] = _secrets.token_hex(32)
+        settings = cfgmod.oidc_settings(cfg, sec)  # raises if still incomplete
+    except (OSError, ValueError) as e:
+        sys.exit(f"{f}: not imported ({e}); file left in place")
+    cfgmod.save(p, cfg)
+    cfgmod.save_secrets(p, sec)
+    f.unlink()
+    _audit(p, cfg, "config.change", summary=f"oidc settings imported from {f.name}")
+    print(f"Imported OIDC settings from {f} (file deleted).")
+    print(f"Sign-in redirect URI to register in Okta: {settings['redirect_uri']}")
+
+
 def cmd_set_oidc_secret(a):
     import secrets as _secrets
 
@@ -385,6 +430,11 @@ def main(argv=None):
     sub.add_parser(
         "set-oidc-secret", help="store the OIDC client secret (prompts)"
     ).set_defaults(f=cmd_set_oidc_secret)
+    s = sub.add_parser(
+        "import-oidc", help="apply an oidc.json pre-seed (MDM) and delete it"
+    )
+    s.add_argument("file")
+    s.set_defaults(f=cmd_import_oidc)
     s = sub.add_parser(
         "public-url",
         help="show/set the URL users open, e.g. https://dispctl-nyc.example.com ('none' clears)",
