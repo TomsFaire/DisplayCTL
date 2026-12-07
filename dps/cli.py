@@ -3,14 +3,13 @@
 import argparse
 import getpass
 import logging
-import logging.handlers
 import os
 import sys
 import threading
-from pathlib import Path
 
 from . import __version__
 from . import config as cfgmod
+from . import logs
 from . import drivers
 
 
@@ -37,23 +36,11 @@ def cmd_run(a):
     from .service import Service
     from .web import serve
 
-    path, _ = _load(a)
-    logdir = Path(os.environ.get("DPS_LOG_DIR", path.parent))
-    handlers = [logging.StreamHandler()]
+    path, cfg = _load(a)
     try:
-        logdir.mkdir(parents=True, exist_ok=True)
-        handlers.append(
-            logging.handlers.RotatingFileHandler(
-                logdir / "dps.log", maxBytes=2_000_000, backupCount=3
-            )
-        )
-    except OSError:
-        pass
-    logging.basicConfig(
-        level=logging.INFO,
-        handlers=handlers,
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
+        logs.setup(cfg, path)
+    except ValueError as e:
+        sys.exit(str(e))
     svc = Service(path)
     if not svc.cfg["pin_hash"]:
         logging.warning("No PIN set - nobody can log in. Run: sudo dps set-pin")
