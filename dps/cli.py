@@ -62,6 +62,64 @@ def cmd_check(a):
         f"PIN {'set' if cfg['pin_hash'] else 'NOT SET'}, "
         f"public URL {cfgmod.public_url(cfg) or 'not set'})"
     )
+    try:
+        o = cfgmod.oidc_settings(cfg, cfgmod.load_secrets(p))
+        print(
+            f"auth: oidc ({o['issuer']}, redirect {o['redirect_uri']})"
+            if o
+            else "auth: not configured (run `sudo dps set-oidc`)"
+        )
+    except ValueError as e:
+        print(f"auth: INCOMPLETE - {e}")
+
+
+def cmd_set_oidc(a):
+    p, cfg = _load(a)
+    o = cfg["auth"]["oidc"]
+    if a.clear:
+        o.update(issuer="", client_id="", redirect_uri="")
+    else:
+        if a.issuer is not None:
+            o["issuer"] = a.issuer.strip().rstrip("/")
+        if a.client_id is not None:
+            o["client_id"] = a.client_id.strip()
+        if a.redirect_uri is not None:
+            o["redirect_uri"] = a.redirect_uri.strip()
+    try:
+        cfgmod.validate(cfg)
+    except ValueError as e:
+        sys.exit(str(e))
+    cfgmod.save(p, cfg)
+    if a.clear:
+        print("OIDC sign-in settings cleared.")
+        return
+    redirect = o["redirect_uri"] or (
+        cfgmod.public_url(cfg) + "/auth/callback" if cfgmod.public_url(cfg) else ""
+    )
+    print(f"OIDC issuer {o['issuer']}, client {o['client_id']}.")
+    print(
+        f"Register this sign-in redirect URI in Okta: {redirect}"
+        if redirect
+        else "Next: set the public URL (sudo dps public-url https://<host>); the redirect URI is derived from it."
+    )
+    print("Then store the client secret: sudo dps set-oidc-secret")
+
+
+def cmd_set_oidc_secret(a):
+    import secrets as _secrets
+
+    p, _ = _load(a)
+    val = getpass.getpass("OIDC client secret: ").strip()
+    if not val:
+        sys.exit("empty secret")
+    if getpass.getpass("Repeat: ").strip() != val:
+        sys.exit("secrets do not match")
+    sec = cfgmod.read_secrets_file(p)
+    sec["oidc_client_secret"] = val
+    if len(sec.get("session_secret", "")) < cfgmod.MIN_SESSION_SECRET:
+        sec["session_secret"] = _secrets.token_hex(32)
+    cfgmod.save_secrets(p, sec)
+    print(f"Client secret saved to {cfgmod.secrets_path(p)} (mode 600).")
 
 
 def cmd_public_url(a):
@@ -283,6 +341,15 @@ def main(argv=None):
     s = sub.add_parser("set-pin", help="set the web UI PIN")
     s.add_argument("pin", nargs="?")
     s.set_defaults(f=cmd_set_pin)
+    s = sub.add_parser("set-oidc", help="set Okta/OIDC issuer, client ID, redirect URI")
+    s.add_argument("--issuer", help="e.g. https://faire.okta.com")
+    s.add_argument("--client-id")
+    s.add_argument("--redirect-uri", help="default: <public URL>/auth/callback")
+    s.add_argument("--clear", action="store_true", help="remove OIDC settings")
+    s.set_defaults(f=cmd_set_oidc)
+    sub.add_parser(
+        "set-oidc-secret", help="store the OIDC client secret (prompts)"
+    ).set_defaults(f=cmd_set_oidc_secret)
     s = sub.add_parser(
         "public-url",
         help="show/set the URL users open, e.g. https://dispctl-nyc.example.com ('none' clears)",
