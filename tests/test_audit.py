@@ -24,6 +24,33 @@ OK_ON = drivers.Result(ok=True, power="ON", verified=True)
 DOWN = drivers.Result(ok=False, error="timed out")
 
 
+class _Capture(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.INFO)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+class no_logs:
+    """assertNoLogs for Python 3.9 (it arrived in 3.10): fail if `dps` logs at INFO or above."""
+
+    def __init__(self, tc):
+        self.tc, self.h, self.lg = tc, _Capture(), logging.getLogger("dps")
+
+    def __enter__(self):
+        self.old = self.lg.level
+        self.lg.setLevel(logging.INFO)
+        self.lg.addHandler(self.h)
+
+    def __exit__(self, *exc):
+        self.lg.removeHandler(self.h)
+        self.lg.setLevel(self.old)
+        if exc[0] is None:
+            self.tc.assertEqual([r.getMessage() for r in self.h.records], [])
+
+
 def evts(cm, name):
     return [r for r in cm.records if getattr(r, "evt", None) == name]
 
@@ -110,7 +137,7 @@ class OfflineEventTests(SvcBase):
 
     def test_no_events_while_healthy(self):
         self.poll(OK_ON)
-        with self.assertNoLogs("dps", "INFO"):
+        with no_logs(self):
             self.poll(OK_ON)
 
     def test_monitor_when_off_false_suppresses_while_intended_off(self):
@@ -120,7 +147,7 @@ class OfflineEventTests(SvcBase):
         self.d = self.svc.cfg["displays"][0]
         with (
             mock.patch.object(S, "intended", return_value=False),
-            self.assertNoLogs("dps", "INFO"),
+            no_logs(self),
         ):
             self.poll(DOWN)
             self.poll(DOWN)
