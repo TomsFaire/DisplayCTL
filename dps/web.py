@@ -1,10 +1,13 @@
 """Stdlib HTTP server: JSON API + single-page UI. Okta (OIDC) sign-in, role-checked routes."""
 
+import base64
+import hashlib
 import html
 import ipaddress
 import json
 import logging
 import re
+import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -16,6 +19,10 @@ from . import drivers
 
 log = logging.getLogger("dps.web")
 STATE_COOKIE = "dps_oidc"
+CALLBACK_LIMIT = (
+    20  # callbacks per client IP per window (Okta does the real brute-force/MFA work)
+)
+CALLBACK_WINDOW_S = 60
 
 # Every API route and the lowest role allowed to call it. Checked before any handler runs,
 # so a route cannot ship without a role. Patterns are full matches on the path.
@@ -91,9 +98,26 @@ class AuthState:
         return s, self.provider, ""
 
 
+def content_security_policy(page):
+    """CSP allowing only the UI's one inline script, by hash (no inline handlers anywhere)."""
+    scripts = re.findall(rb"<script>(.*?)</script>", page, re.S)
+    hashes = " ".join(
+        "'sha256-%s'" % base64.b64encode(hashlib.sha256(s).digest()).decode()
+        for s in scripts
+    )
+    return (
+        "default-src 'self'; "
+        f"script-src {hashes or chr(39) + 'none' + chr(39)}; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    )
+
+
 def make_handler(svc):
     page = resources.files("dps").joinpath("ui.html").read_bytes()
+    csp = content_security_policy(page)
     authst = AuthState(svc)
+    callbacks = {}  # client ip -> (count, window start)
 
     class H(BaseHTTPRequestHandler):
         server_version = "dps"
@@ -113,6 +137,11 @@ def make_handler(svc):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", csp)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if self._https():
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
             for k, v in headers:
                 self.send_header(k, v)
             self.end_headers()
@@ -181,6 +210,30 @@ def make_handler(svc):
                 a["email"] = email
             return a
 
+        def _same_origin(self, settings):
+            """POSTs need X-DPS: 1, and when the browser says where it came from, it must be us."""
+            if self.headers.get("X-DPS") != "1":
+                return False
+            u = urlsplit(settings["redirect_uri"])
+            ours = f"{u.scheme}://{u.netloc}".lower()
+            origin = self.headers.get("Origin")
+            if origin is not None and origin.lower() != ours:
+                return False
+            site = self.headers.get("Sec-Fetch-Site")
+            if site is not None and site not in ("same-origin", "none"):
+                return False
+            return True
+
+        def _callback_allowed(self):
+            ip, now = self._client_ip(), time.time()
+            n, t0 = callbacks.get(ip, (0, now))
+            if now - t0 > CALLBACK_WINDOW_S:
+                n, t0 = 0, now
+            callbacks[ip] = (n + 1, t0)
+            if len(callbacks) > 10000:  # bound memory under a flood of spoofed IPs
+                callbacks.clear()
+            return n < CALLBACK_LIMIT
+
         def _audit(self, actor, action, result, error="", **fields):
             svc.event(actor, "-", action, result, error, **fields)
 
@@ -200,13 +253,11 @@ def make_handler(svc):
                         return self._html(200, setup_page(problem))
                     return self._html(200, page)
                 if method == "GET" and path == "/healthz":
+                    ok = svc.healthy()
                     return self._send(
-                        200,
-                        {
-                            "ok": True,
-                            "last_tick": svc.last_tick,
-                            "automation": svc.cfg["automation"]["enabled"],
-                        },
+                        200 if ok else 503,
+                        {"ok": ok},
+                        headers=[("X-DPS-Service", "dispctl")],
                     )
                 settings, provider, problem = authst.get()
                 if not settings:
@@ -216,12 +267,16 @@ def make_handler(svc):
                 if method == "GET" and path == "/auth/login":
                     return self._login(provider)
                 if method == "GET" and path == "/auth/callback":
+                    if not self._callback_allowed():
+                        return self._send(
+                            429, {"error": "too many sign-in attempts, wait a minute"}
+                        )
                     return self._callback(settings, provider)
                 need = min_role(method, path)
                 who = self._session(settings)
                 if not who:
                     return self._send(401, {"error": "sign-in required"})
-                if method == "POST" and self.headers.get("X-DPS") != "1":  # CSRF guard
+                if method == "POST" and not self._same_origin(settings):  # CSRF guard
                     return self._send(403, {"error": "bad request"})
                 if need is None:
                     return self._send(404, {"error": "not found"})

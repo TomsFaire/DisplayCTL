@@ -102,7 +102,7 @@ def is_dps(port):
 
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1) as r:
-            return "last_tick" in json.loads(r.read().decode())
+            return r.headers.get("X-DPS-Service") == "dispctl"
     except Exception:
         return False
 

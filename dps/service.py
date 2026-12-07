@@ -67,6 +67,8 @@ class Service:
         self._last_poll = 0
         self._last_heartbeat = None
         self.clock = time.time  # injectable for tests
+        self.started_at = self.clock()
+        self.last_tick_at = None
 
     def now(self):
         return datetime.now(ZoneInfo(self.cfg["site"]["timezone"]))
@@ -313,6 +315,12 @@ class Service:
             for d in self.cfg["displays"]:
                 self.pool.submit(self.poll, d)
         self.last_tick = now.isoformat(timespec="seconds")
+        self.last_tick_at = self.clock()
+
+    def healthy(self):
+        """False when the scheduler has not ticked for ~3 ticks (stuck or dead loop)."""
+        ref = self.last_tick_at if self.last_tick_at is not None else self.started_at
+        return self.clock() - ref <= 3 * TICK_S
 
     def run_forever(self):
         while not self.stop.is_set():
