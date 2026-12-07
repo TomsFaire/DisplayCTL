@@ -99,9 +99,9 @@ def _server_date(url):
     import ssl
     import urllib.request
 
-    with urllib.request.urlopen(
-        url, timeout=10, context=ssl.create_default_context()
-    ) as r:
+    ctx = ssl.create_default_context()
+    # url is the validated https issuer's discovery document
+    with urllib.request.urlopen(url, timeout=10, context=ctx) as r:  # nosec B310
         return r.headers.get("Date")
 
 

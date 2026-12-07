@@ -41,7 +41,13 @@ def system_timezone():
 def default_config():
     return {
         "site": {"name": "Office", "timezone": system_timezone()},
-        "web": {"bind": "0.0.0.0", "port": 8000, "allowed_cidrs": [], "public_url": ""},
+        # all interfaces so a fresh install is reachable; install-https.sh rebinds to loopback
+        "web": {
+            "bind": "0.0.0.0",  # nosec B104
+            "port": 8000,
+            "allowed_cidrs": [],
+            "public_url": "",
+        },
         "automation": {"enabled": True},
         "network": {
             "source_ip": ""
@@ -90,7 +96,8 @@ def port_in_use(port):
         socket.AF_INET, socket.SOCK_STREAM
     ) as b:  # no SO_REUSEADDR: conflicts must show up
         try:
-            b.bind(("0.0.0.0", port))
+            # busy-port probe on all interfaces, closed at once
+            b.bind(("0.0.0.0", port))  # nosec B104
         except OSError:
             return True
     return False
@@ -101,7 +108,8 @@ def is_dps(port):
     import urllib.request
 
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1) as r:
+        url = f"http://127.0.0.1:{port}/healthz"  # fixed loopback URL
+        with urllib.request.urlopen(url, timeout=1) as r:  # nosec B310
             return r.headers.get("X-DPS-Service") == "dispctl"
     except Exception:
         return False

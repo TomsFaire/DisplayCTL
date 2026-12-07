@@ -105,7 +105,16 @@ class Provider:
 
     # -- HTTP
     def _open(self, req):
-        return urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S, context=self._ctx)
+        url = req if isinstance(req, str) else req.full_url
+        if urlsplit(url).scheme not in (
+            "https",
+            "http",
+        ):  # http only reaches here for loopback tests
+            raise AuthError("identity provider URLs must be https")
+        # issuer and endpoints are validated https (http only under DPS_OIDC_INSECURE_TEST)
+        return urllib.request.urlopen(  # nosec B310
+            req, timeout=HTTP_TIMEOUT_S, context=self._ctx
+        )
 
     def _https(self, url, what):
         if urlsplit(url or "").scheme != "https" and not _insecure_ok():
