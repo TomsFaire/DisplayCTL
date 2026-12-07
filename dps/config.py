@@ -44,7 +44,7 @@ def system_timezone():
 def default_config():
     return {
         "site": {"name": "Office", "timezone": system_timezone()},
-        "web": {"bind": "0.0.0.0", "port": 8000, "allowed_cidrs": []},
+        "web": {"bind": "0.0.0.0", "port": 8000, "allowed_cidrs": [], "public_url": ""},
         "automation": {"enabled": True},
         "network": {
             "source_ip": ""
@@ -109,6 +109,45 @@ def find_free_port(start=8000, own=None, limit=200):
     raise RuntimeError(f"no free port in {start}-{start + limit - 1}")
 
 
+def normalize_public_url(url, name="web.public_url"):
+    """Canonical origin users reach the UI at ("" = unset). https only; plain http only for loopback dev."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    url = (url or "").strip()
+    if not url:
+        return ""
+    bad = ValueError(
+        f"bad {name}: {url!r} (want https://host[:port], no path; e.g. https://dispctl-nyc.example.com)"
+    )
+    try:
+        u = urlsplit(url)
+        host, port = u.hostname, u.port
+    except ValueError:
+        raise bad
+    if not host or "@" in u.netloc or u.path not in ("", "/") or u.query or u.fragment:
+        raise bad
+    if u.scheme == "http":
+        try:
+            loop = host == "localhost" or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loop = False
+        if not loop:
+            raise bad
+    elif u.scheme != "https":
+        raise bad
+    netloc = host if ":" not in host else f"[{host}]"
+    return f"{u.scheme}://{netloc}" + (f":{port}" if port else "")
+
+
+def public_url(cfg):
+    """Effective public URL: DPS_PUBLIC_URL (never saved) over web.public_url."""
+    env = os.environ.get("DPS_PUBLIC_URL")
+    if env:
+        return normalize_public_url(env, "DPS_PUBLIC_URL")
+    return normalize_public_url(cfg["web"].get("public_url", ""))
+
+
 def valid_time(s):
     return (
         isinstance(s, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", s) is not None
@@ -131,6 +170,7 @@ def validate(cfg):
             ipaddress.ip_address(src)
         except ValueError:
             raise ValueError(f"bad network.source_ip: {src!r}")
+    normalize_public_url(cfg["web"].get("public_url", ""))
     port = cfg["web"]["port"]
     if not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError(f"bad web port: {port!r}")

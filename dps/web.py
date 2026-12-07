@@ -99,6 +99,10 @@ def make_handler(svc):
                     return self._send(403, {"error": "forbidden"})
                 path = self.path.split("?")[0]
                 if method == "GET" and path == "/":
+                    pub = cfgmod.public_url(svc.cfg)
+                    host = (self.headers.get("Host") or "").lower()
+                    if pub and host != pub.split("://", 1)[1]:
+                        return self._send(302, headers=[("Location", pub + "/")])
                     return self._send(200, page, "text/html; charset=utf-8")
                 if method == "GET" and path == "/healthz":
                     return self._send(
@@ -136,7 +140,7 @@ def make_handler(svc):
             pin = str(self._json().get("pin", ""))
             if cfgmod.check_pin(pin, svc.cfg["pin_hash"]):
                 _fails.pop(ip, None)
-                https = (
+                https = cfgmod.public_url(svc.cfg).startswith("https://") or (
                     self._via_proxy()
                     and self.headers.get("X-Forwarded-Proto", "").lower() == "https"
                 )

@@ -72,8 +72,27 @@ def cmd_check(a):
     p, cfg = _load(a)
     print(
         f"OK: {p}  ({len(cfg['displays'])} displays, port {cfg['web']['port']}, "
-        f"PIN {'set' if cfg['pin_hash'] else 'NOT SET'})"
+        f"PIN {'set' if cfg['pin_hash'] else 'NOT SET'}, "
+        f"public URL {cfgmod.public_url(cfg) or 'not set'})"
     )
+
+
+def cmd_public_url(a):
+    p, cfg = _load(a)
+    if a.url is None:
+        print(cfg["web"].get("public_url") or "not set")
+        if os.environ.get("DPS_PUBLIC_URL"):
+            print(f"(overridden by DPS_PUBLIC_URL={os.environ['DPS_PUBLIC_URL']})")
+        return
+    try:
+        url = (
+            "" if a.url.lower() in ("none", "") else cfgmod.normalize_public_url(a.url)
+        )
+    except ValueError as e:
+        sys.exit(str(e))
+    cfg["web"]["public_url"] = url
+    cfgmod.save(p, cfg)
+    print(f"Public URL: {url or 'not set'} (takes effect immediately).")
 
 
 def cmd_set_pin(a):
@@ -277,6 +296,12 @@ def main(argv=None):
     s = sub.add_parser("set-pin", help="set the web UI PIN")
     s.add_argument("pin", nargs="?")
     s.set_defaults(f=cmd_set_pin)
+    s = sub.add_parser(
+        "public-url",
+        help="show/set the URL users open, e.g. https://dispctl-nyc.example.com ('none' clears)",
+    )
+    s.add_argument("url", nargs="?")
+    s.set_defaults(f=cmd_public_url)
     s = sub.add_parser(
         "set-port",
         help="set web UI port ('auto' = first free port from --start, default 8000)",
