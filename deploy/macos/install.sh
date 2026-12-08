@@ -1,5 +1,6 @@
 #!/bin/bash
-# Idempotent. Run from the repo root:  sudo deploy/macos/install.sh [PIN]
+# Idempotent. Run from the repo root:  sudo deploy/macos/install.sh
+# Then for Okta sign-in: deploy/macos/install-https.sh --hostname <dns-name>, dps set-oidc, dps set-oidc-secret.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -26,8 +27,8 @@ mkdir -p /opt/dps/bin /usr/local/bin; ln -sf /opt/dps/venv/bin/dps /opt/dps/bin/
 
 [ -f "$CONF/config.json" ] || { DPS_CONFIG="$CONF/config.json" /opt/dps/venv/bin/dps check-config >/dev/null; DPS_CONFIG="$CONF/config.json" /opt/dps/venv/bin/dps set-port auto; }   # fresh install: pick a free port (8000, 8001, ...)
 chown -R _dps:staff "$CONF" "$DATA"; chmod 700 "$CONF"; chmod 600 "$CONF/config.json"
+if [ -f "$CONF/secrets.json" ]; then chmod 600 "$CONF/secrets.json"; fi
 export DPS_CONFIG="$CONF/config.json"
-if [ -n "${1:-}" ]; then dps set-pin "$1"; fi
 
 launchctl bootout system "$PLIST" 2>/dev/null || true
 install -m 644 -o root -g wheel "$SRC/deploy/macos/com.faire.dps.plist" "$PLIST"
@@ -35,4 +36,7 @@ launchctl bootstrap system "$PLIST"
 launchctl enable system/com.faire.dps
 PORT=$(dps check-config | sed -n 's/.*port \([0-9]*\),.*/\1/p')
 echo "Installed. UI: http://$(hostname):$PORT"
-dps check-config | grep -q "PIN set" || echo "!! No PIN yet. Run: sudo DPS_CONFIG=$CONF/config.json dps set-pin"
+case "$(dps check-config 2>&1 || true)" in
+  *"auth: oidc"*) ;;
+  *) echo "!! Okta sign-in not configured yet. Run: sudo deploy/macos/install-https.sh --hostname <dns-name>; sudo dps set-oidc --issuer https://faire.okta.com --client-id <id>; sudo dps set-oidc-secret";;
+esac

@@ -1,0 +1,26 @@
+{
+  "_comment": "Draft DisplayCTL monitors (log monitors on the JSON log lines dps writes with DPS_LOG_FORMAT=json). Apply with IT Eng via Terraform or the Datadog API once the logs reach Datadog (Mac mini agent, or Nomad in Phase 2c). Notification targets are placeholders.",
+  "monitors": [
+    {
+      "name": "[dispctl] Display offline for more than 15 minutes",
+      "type": "log alert",
+      "query": "logs(\"service:dispctl @evt:display.unreachable @offline_for_s:>900\").index(\"*\").rollup(\"count\").by(\"@site,@display_id\").last(\"5m\") > 0",
+      "message": "{{@display_name.name}} ({{@display_id.name}}) at {{@site.name}} has been unreachable for over 15 minutes. It resolves when the display answers again (display.recovered). @NOTIFY-TARGET",
+      "options": {"thresholds": {"critical": 0}, "notify_no_data": false, "renotify_interval": 240}
+    },
+    {
+      "name": "[dispctl] Scheduled power command failed",
+      "type": "log alert",
+      "query": "logs(\"service:dispctl @evt:display.command_failed\").index(\"*\").rollup(\"count\").by(\"@site,@display_id\").last(\"5m\") > 0",
+      "message": "The scheduler gave up on {{@display_name.name}} at {{@site.name}} after 3 attempts. @NOTIFY-TARGET",
+      "options": {"thresholds": {"critical": 0}, "notify_no_data": false}
+    },
+    {
+      "name": "[dispctl] Scheduler heartbeat missing",
+      "type": "log alert",
+      "query": "logs(\"service:dispctl @evt:heartbeat\").index(\"*\").rollup(\"count\").by(\"@site\").last(\"5m\") < 1",
+      "message": "No heartbeat from DisplayCTL at {{@site.name}} for 5 minutes: the service may be down. @NOTIFY-TARGET",
+      "options": {"thresholds": {"critical": 1}, "notify_no_data": true, "no_data_timeframe": 10}
+    }
+  ]
+}

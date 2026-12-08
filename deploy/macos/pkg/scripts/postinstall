@@ -1,5 +1,6 @@
 #!/bin/bash
-# Runs as root after the payload lands in /opt/dps. Idempotent; keeps existing config, PIN and data on upgrade.
+# Runs as root after the payload lands in /opt/dps. Idempotent; keeps existing config, secrets and data on upgrade.
+# If MDM dropped /usr/local/etc/dps/oidc.json, its Okta settings are imported and the file is deleted.
 set -euo pipefail
 PLIST=/Library/LaunchDaemons/com.faire.dps.plist
 CONF=/usr/local/etc/dps; DATA=/usr/local/var/dps
@@ -18,11 +19,24 @@ fi
 mkdir -p "$CONF" "$DATA" /usr/local/bin
 ln -sf /opt/dps/bin/dps /usr/local/bin/dps
 [ -f "$CONF/config.json" ] || { DPS_CONFIG="$CONF/config.json" /opt/dps/bin/dps check-config >/dev/null; DPS_CONFIG="$CONF/config.json" /opt/dps/bin/dps set-port auto; }   # fresh install: pick a free port (8000, 8001, ...)
+export DPS_CONFIG="$CONF/config.json"
+if [ -f "$CONF/oidc.json" ]; then
+  /opt/dps/bin/dps import-oidc "$CONF/oidc.json" || echo "!! $CONF/oidc.json was not imported (see above); sign-in stays unconfigured"
+fi
 chown -R _dps:staff "$CONF" "$DATA"; chmod 700 "$CONF"; chmod 600 "$CONF/config.json"
+if [ -f "$CONF/secrets.json" ]; then chmod 600 "$CONF/secrets.json"; fi
 rm -rf /opt/dps/venv   # superseded by the bundled runtime (left over from a source install.sh)
 
 launchctl bootout system "$PLIST" 2>/dev/null || true
 install -m 644 -o root -g wheel /opt/dps/share/com.faire.dps.plist "$PLIST"
 launchctl bootstrap system "$PLIST"
 launchctl enable system/com.faire.dps
+AUTH=$(/opt/dps/bin/dps check-config 2>&1 || true)
+case "$AUTH" in
+  *"auth: oidc"*) ;;
+  *) echo "!! Okta sign-in is not configured: displays keep their schedule, the web UI shows setup steps."
+     echo "   Run: sudo /opt/dps/share/install-https.sh --hostname <dns-name>"
+     echo "        sudo dps set-oidc --issuer https://faire.okta.com --client-id <id>"
+     echo "        sudo dps set-oidc-secret";;
+esac
 exit 0

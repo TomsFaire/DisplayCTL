@@ -10,6 +10,7 @@ ln -sf /opt/dps/venv/bin/dps /usr/local/bin/dps
 [ -f /etc/dps/config.json ] || { DPS_CONFIG=/etc/dps/config.json dps check-config >/dev/null; DPS_CONFIG=/etc/dps/config.json dps set-port auto; }   # fresh install: pick a free port
 DPS_CONFIG=/etc/dps/config.json dps check-config >/dev/null
 chown -R dps:dps /etc/dps /var/lib/dps; chmod 600 /etc/dps/config.json
-[ -z "${1:-}" ] || DPS_CONFIG=/etc/dps/config.json dps set-pin "$1"
+[ -f /etc/dps/secrets.json ] && chmod 600 /etc/dps/secrets.json || true
 install -m 644 "$SRC/deploy/linux/dps.service" /etc/systemd/system/dps.service
 systemctl daemon-reload && systemctl enable --now dps
+echo "For Okta sign-in (needs HTTPS in front): DPS_CONFIG=/etc/dps/config.json dps public-url https://<host>; dps set-oidc --issuer ... --client-id ...; dps set-oidc-secret"

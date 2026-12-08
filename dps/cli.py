@@ -3,14 +3,13 @@
 import argparse
 import getpass
 import logging
-import logging.handlers
 import os
 import sys
 import threading
-from pathlib import Path
 
 from . import __version__
 from . import config as cfgmod
+from . import logs
 from . import drivers
 
 
@@ -19,6 +18,10 @@ def _load(args):
     cfg = cfgmod.load(p)
     drivers.SOURCE_IP = cfg["network"]["source_ip"]
     return p, cfg
+
+
+def _audit(p, cfg, action, display="-", result="OK", **fields):
+    logs.cli_audit(cfg, p, action, display, result, **fields)
 
 
 def _find(cfg, key):
@@ -37,26 +40,19 @@ def cmd_run(a):
     from .service import Service
     from .web import serve
 
-    path, _ = _load(a)
-    logdir = Path(os.environ.get("DPS_LOG_DIR", path.parent))
-    handlers = [logging.StreamHandler()]
+    path, cfg = _load(a)
     try:
-        logdir.mkdir(parents=True, exist_ok=True)
-        handlers.append(
-            logging.handlers.RotatingFileHandler(
-                logdir / "dps.log", maxBytes=2_000_000, backupCount=3
-            )
-        )
-    except OSError:
-        pass
-    logging.basicConfig(
-        level=logging.INFO,
-        handlers=handlers,
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
+        logs.setup(cfg, path)
+    except ValueError as e:
+        sys.exit(str(e))
     svc = Service(path)
-    if not svc.cfg["pin_hash"]:
-        logging.warning("No PIN set - nobody can log in. Run: sudo dps set-pin")
+    try:
+        if not cfgmod.oidc_settings(svc.cfg, cfgmod.load_secrets(path)):
+            logging.warning(
+                "Sign-in not configured: the web UI is disabled. Run: sudo dps set-oidc"
+            )
+    except ValueError as e:
+        logging.warning("Sign-in incomplete, web UI disabled: %s", e)
     port = a.port or (
         int(os.environ["DPS_PORT"]) if os.environ.get("DPS_PORT") else None
     )
@@ -72,21 +68,211 @@ def cmd_check(a):
     p, cfg = _load(a)
     print(
         f"OK: {p}  ({len(cfg['displays'])} displays, port {cfg['web']['port']}, "
-        f"PIN {'set' if cfg['pin_hash'] else 'NOT SET'})"
+        f"public URL {cfgmod.public_url(cfg) or 'not set'})"
     )
-
-
-def cmd_set_pin(a):
-    p, cfg = _load(a)
-    pin = a.pin or getpass.getpass("New PIN (4-12 digits): ")
-    if not a.pin and getpass.getpass("Repeat PIN: ") != pin:
-        sys.exit("PINs do not match")
     try:
-        cfg["pin_hash"] = cfgmod.hash_pin(pin)
+        o = cfgmod.oidc_settings(cfg, cfgmod.load_secrets(p))
+        problem = "" if o else "not configured (run `sudo dps set-oidc`)"
+    except ValueError as e:
+        o, problem = None, f"INCOMPLETE - {e}"
+    print(
+        f"auth: oidc ({o['issuer']}, redirect {o['redirect_uri']})"
+        if o
+        else f"auth: {problem}"
+    )
+    if getattr(a, "probe_oidc", False):
+        if not o:
+            _fail("probe: sign-in is not configured")
+        _probe_oidc(o)
+
+
+MAX_SKEW_S = 60
+
+
+def _fail(msg):
+    print(msg)
+    sys.exit(1)
+
+
+def _server_date(url):
+    """The identity provider's Date header (for a clock check), or None."""
+    import ssl
+    import urllib.request
+
+    ctx = ssl.create_default_context()
+    # url is the validated https issuer's discovery document
+    with urllib.request.urlopen(url, timeout=10, context=ctx) as r:  # nosec B310
+        return r.headers.get("Date")
+
+
+def _probe_oidc(o):
+    import email.utils
+    import time
+
+    from . import auth
+
+    url = o["issuer"] + "/.well-known/openid-configuration"
+    try:
+        d = auth.Provider(o).discover()
+        print(f"probe: discovery OK ({d['issuer']}; PKCE S256 supported)")
+    except auth.AuthError as e:
+        _fail(f"probe: discovery FAILED - {e}")
+    try:
+        date = _server_date(url)
+    except OSError as e:
+        _fail(f"probe: discovery FAILED on second request - {e}")
+    if not date:
+        print("probe: clock not checked (no Date header)")
+        return
+    skew = int(time.time() - email.utils.parsedate_to_datetime(date).timestamp())
+    if abs(skew) > MAX_SKEW_S:
+        _fail(
+            f"probe: clock is off by {skew}s versus the identity provider; fix NTP (ID tokens allow {auth.SKEW_S}s)"
+        )
+    print(f"probe: clock OK ({skew:+d}s)")
+
+
+def cmd_set_oidc(a):
+    p, cfg = _load(a)
+    o = cfg["auth"]["oidc"]
+    if a.clear:
+        o.update(issuer="", client_id="", redirect_uri="")
+    else:
+        if a.issuer is not None:
+            o["issuer"] = a.issuer.strip().rstrip("/")
+        if a.client_id is not None:
+            o["client_id"] = a.client_id.strip()
+        if a.redirect_uri is not None:
+            o["redirect_uri"] = a.redirect_uri.strip()
+    try:
+        cfgmod.validate(cfg)
     except ValueError as e:
         sys.exit(str(e))
     cfgmod.save(p, cfg)
-    print("PIN updated (takes effect immediately).")
+    _audit(
+        p,
+        cfg,
+        "config.change",
+        summary=(
+            "oidc settings cleared"
+            if a.clear
+            else f"oidc settings set (issuer {o['issuer']})"
+        ),
+    )
+    if a.clear:
+        print("OIDC sign-in settings cleared.")
+        return
+    redirect = o["redirect_uri"] or (
+        cfgmod.public_url(cfg) + "/auth/callback" if cfgmod.public_url(cfg) else ""
+    )
+    print(f"OIDC issuer {o['issuer']}, client {o['client_id']}.")
+    print(
+        f"Register this sign-in redirect URI in Okta: {redirect}"
+        if redirect
+        else "Next: set the public URL (sudo dps public-url https://<host>); the redirect URI is derived from it."
+    )
+    print("Then store the client secret: sudo dps set-oidc-secret")
+
+
+def cmd_rotate_session_secret(a):
+    """New session-signing key: every browser session ends at once (Okta client secret kept)."""
+    import secrets as _secrets
+
+    p, cfg = _load(a)
+    sec = cfgmod.read_secrets_file(p)
+    sec["session_secret"] = _secrets.token_hex(32)
+    cfgmod.save_secrets(p, sec)
+    _audit(
+        p,
+        cfg,
+        "config.change",
+        summary="session secret rotated: all sessions signed out",
+    )
+    print(
+        "Session secret rotated: everyone is signed out and must sign in again with Okta."
+    )
+
+
+IMPORT_KEYS = {"issuer", "client_id", "client_secret", "redirect_uri", "public_url"}
+
+
+def cmd_import_oidc(a):
+    """Apply an MDM-dropped oidc.json (issuer, client_id, client_secret[, public_url, redirect_uri]),
+    then delete it. Nothing is changed unless the whole file is valid."""
+    import json
+    import secrets as _secrets
+    from pathlib import Path
+
+    p, cfg = _load(a)
+    f = Path(a.file)
+    try:
+        d = json.loads(f.read_text())
+        if not isinstance(d, dict):
+            raise ValueError("must be a JSON object")
+        extra = set(d) - IMPORT_KEYS
+        if extra:
+            raise ValueError(f"unknown keys: {', '.join(sorted(extra))}")
+        for k in ("issuer", "client_id", "client_secret"):
+            if not str(d.get(k, "")).strip():
+                raise ValueError(f"{k} is required")
+        if "public_url" in d:
+            cfg["web"]["public_url"] = cfgmod.normalize_public_url(d["public_url"])
+        o = cfg["auth"]["oidc"]
+        o["issuer"] = str(d["issuer"]).strip().rstrip("/")
+        o["client_id"] = str(d["client_id"]).strip()
+        if "redirect_uri" in d:
+            o["redirect_uri"] = str(d["redirect_uri"]).strip()
+        cfgmod.validate(cfg)
+        sec = cfgmod.read_secrets_file(p)
+        sec["oidc_client_secret"] = str(d["client_secret"]).strip()
+        if len(sec.get("session_secret", "")) < cfgmod.MIN_SESSION_SECRET:
+            sec["session_secret"] = _secrets.token_hex(32)
+        settings = cfgmod.oidc_settings(cfg, sec)  # raises if still incomplete
+    except (OSError, ValueError) as e:
+        sys.exit(f"{f}: not imported ({e}); file left in place")
+    cfgmod.save(p, cfg)
+    cfgmod.save_secrets(p, sec)
+    f.unlink()
+    _audit(p, cfg, "config.change", summary=f"oidc settings imported from {f.name}")
+    print(f"Imported OIDC settings from {f} (file deleted).")
+    print(f"Sign-in redirect URI to register in Okta: {settings['redirect_uri']}")
+
+
+def cmd_set_oidc_secret(a):
+    import secrets as _secrets
+
+    p, cfg = _load(a)
+    val = getpass.getpass("OIDC client secret: ").strip()
+    if not val:
+        sys.exit("empty secret")
+    if getpass.getpass("Repeat: ").strip() != val:
+        sys.exit("secrets do not match")
+    sec = cfgmod.read_secrets_file(p)
+    sec["oidc_client_secret"] = val
+    if len(sec.get("session_secret", "")) < cfgmod.MIN_SESSION_SECRET:
+        sec["session_secret"] = _secrets.token_hex(32)
+    cfgmod.save_secrets(p, sec)
+    _audit(p, cfg, "config.change", summary="oidc client secret replaced")
+    print(f"Client secret saved to {cfgmod.secrets_path(p)} (mode 600).")
+
+
+def cmd_public_url(a):
+    p, cfg = _load(a)
+    if a.url is None:
+        print(cfg["web"].get("public_url") or "not set")
+        if os.environ.get("DPS_PUBLIC_URL"):
+            print(f"(overridden by DPS_PUBLIC_URL={os.environ['DPS_PUBLIC_URL']})")
+        return
+    try:
+        url = (
+            "" if a.url.lower() in ("none", "") else cfgmod.normalize_public_url(a.url)
+        )
+    except ValueError as e:
+        sys.exit(str(e))
+    cfg["web"]["public_url"] = url
+    cfgmod.save(p, cfg)
+    _audit(p, cfg, "config.change", summary=f"public url set to {url or 'none'}")
+    print(f"Public URL: {url or 'not set'} (takes effect immediately).")
 
 
 def cmd_set_port(a):
@@ -111,6 +297,7 @@ def cmd_set_port(a):
         cfg["web"]["bind"] = a.bind
     cfgmod.validate(cfg)
     cfgmod.save(p, cfg)
+    _audit(p, cfg, "config.change", summary=f"web port set to {a.port}")
     print(
         f"Web port set to {a.port}. Restart the service to apply (macOS: sudo launchctl kickstart -k system/com.faire.dps; Linux: sudo systemctl restart dps)."
     )
@@ -129,6 +316,9 @@ def cmd_timezone(a):
     except ValueError as e:
         sys.exit(str(e))
     cfgmod.save(p, cfg)
+    _audit(
+        p, cfg, "config.change", summary=f"timezone set to {cfg['site']['timezone']}"
+    )
     print(
         f"Timezone set to {cfg['site']['timezone']} (applies on the next config reload, no restart needed)."
     )
@@ -143,6 +333,7 @@ def cmd_source_ip(a):
         except ValueError as e:
             sys.exit(str(e))
         cfgmod.save(p, cfg)
+        _audit(p, cfg, "config.change", summary="source ip changed")
     print("source ip:", cfg["network"]["source_ip"] or "(OS default)")
 
 
@@ -169,6 +360,13 @@ def cmd_add(a):
     cfg["displays"].append(d)
     cfgmod.validate(cfg)
     cfgmod.save(p, cfg)
+    _audit(
+        p,
+        cfg,
+        "config.change",
+        d["name"],
+        summary=f"display added: {d['id']} ({d['name']})",
+    )
     print(f"added {d['id']}")
 
 
@@ -177,6 +375,7 @@ def cmd_remove(a):
     d = _find(cfg, a.display)
     cfg["displays"].remove(d)
     cfgmod.save(p, cfg)
+    _audit(p, cfg, "config.change", d["name"], summary=f"display deleted: {d['id']}")
     print(f"removed {d['id']}")
 
 
@@ -190,7 +389,7 @@ def cmd_status(a):
 
 
 def cmd_power(a):
-    _, cfg = _load(a)
+    p, cfg = _load(a)
     rc = 0
     for d in _targets(cfg, a.display):
         r = drivers.set_power(d, a.state == "on")
@@ -200,6 +399,14 @@ def cmd_power(a):
             else ("sent, unverified" if r.ok else "FAILED: " + r.error)
         )
         print(f"{d['name']:24} {a.state.upper():4} {flag}")
+        _audit(
+            p,
+            cfg,
+            a.state.upper(),
+            d["name"],
+            "OK" if r.ok else "FAILED",
+            error=r.error,
+        )
         rc |= not r.ok
     return rc
 
@@ -233,6 +440,13 @@ def cmd_schedule(a):
         except ValueError as e:
             sys.exit(str(e))
         cfgmod.save(p, cfg)
+        _audit(
+            p,
+            cfg,
+            "config.change",
+            "ALL",
+            summary=f"schedule changed: {', '.join(days)}",
+        )
     for d in cfgmod.DAYS:
         s = cfg["schedule"][d]
         print(f"{d}  {s['on']} - {s['off']}" if s["enabled"] else f"{d}  (off all day)")
@@ -243,6 +457,9 @@ def cmd_automation(a):
     if a.state:
         cfg["automation"]["enabled"] = a.state == "on"
         cfgmod.save(p, cfg)
+        _audit(
+            p, cfg, "AUTOMATION " + ("ENABLED" if a.state == "on" else "PAUSED"), "ALL"
+        )
     print("automation:", "ENABLED" if cfg["automation"]["enabled"] else "PAUSED")
 
 
@@ -273,10 +490,37 @@ def main(argv=None):
     s.add_argument("--port", type=int)
     s.add_argument("--bind")
     s.set_defaults(f=cmd_run)
-    sub.add_parser("check-config", help="validate config").set_defaults(f=cmd_check)
-    s = sub.add_parser("set-pin", help="set the web UI PIN")
-    s.add_argument("pin", nargs="?")
-    s.set_defaults(f=cmd_set_pin)
+    s = sub.add_parser("check-config", help="validate config")
+    s.add_argument(
+        "--probe-oidc",
+        action="store_true",
+        help="also check the identity provider is reachable and the clock is right",
+    )
+    s.set_defaults(f=cmd_check)
+    s = sub.add_parser("set-oidc", help="set Okta/OIDC issuer, client ID, redirect URI")
+    s.add_argument("--issuer", help="e.g. https://faire.okta.com")
+    s.add_argument("--client-id")
+    s.add_argument("--redirect-uri", help="default: <public URL>/auth/callback")
+    s.add_argument("--clear", action="store_true", help="remove OIDC settings")
+    s.set_defaults(f=cmd_set_oidc)
+    sub.add_parser(
+        "set-oidc-secret", help="store the OIDC client secret (prompts)"
+    ).set_defaults(f=cmd_set_oidc_secret)
+    sub.add_parser(
+        "rotate-session-secret",
+        help="sign everyone out now (e.g. after removing someone from an Okta group)",
+    ).set_defaults(f=cmd_rotate_session_secret)
+    s = sub.add_parser(
+        "import-oidc", help="apply an oidc.json pre-seed (MDM) and delete it"
+    )
+    s.add_argument("file")
+    s.set_defaults(f=cmd_import_oidc)
+    s = sub.add_parser(
+        "public-url",
+        help="show/set the URL users open, e.g. https://dispctl-nyc.example.com ('none' clears)",
+    )
+    s.add_argument("url", nargs="?")
+    s.set_defaults(f=cmd_public_url)
     s = sub.add_parser(
         "set-port",
         help="set web UI port ('auto' = first free port from --start, default 8000)",
